@@ -1,0 +1,49 @@
+<div class="page-container">
+  <div class="page-header">
+    <div>
+      <h1 class="page-title">Dashboard</h1>
+      <p class="page-subtitle">
+        Welcome back, {{ session?.name }}!
+      </p>
+    </div>
+  </div>
+
+  @if (!isRoleMatch) {
+    <div class="alert alert-warning">
+      <strong>Role mismatch:</strong> The role you selected at login does not match your
+      assigned application role. Access to certain features may be restricted.
+    </div>
+  }
+
+  <div class="dashboard-grid">
+    <div class="card">
+      <h3>Your Profile</h3>
+      <p>View and manage your personal profile information.</p>
+      <a routerLink="/profile" class="btn btn-primary mt-3">View Profile</a>
+    </div>
+
+    @if (canAccessProjects()) {
+      <div class="card">
+        <h3>Assigned Projects</h3>
+        <p>View projects you are assigned to.</p>
+        <a routerLink="/admin/projects" class="btn btn-primary mt-3">View Projects</a>
+      </div>
+    }
+
+    @if (canAccessProjectManagement()) {
+      <div class="card">
+        <h3>Project Management</h3>
+        <p>Create and manage projects within your assigned scope.</p>
+        <a routerLink="/admin/projects" class="btn btn-primary mt-3">Manage Projects</a>
+      </div>
+    }
+
+    @if (canAccessAdmin()) {
+      <div class="card">
+        <h3>Employee Management</h3>
+        <p>Provision employees and manage employment lifecycle.</p>
+        <a routerLink="/admin/employees" class="btn btn-primary mt-3">Manage Employees</a>
+      </div>
+    }
+  </div>
+</div>

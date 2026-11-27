@@ -1,0 +1,10 @@
+{
+  "keycloak": {
+    "url": "http://localhost:8082",
+    "realm": "neuroforge-nexus",
+    "clientId": "neuroforge-client"
+  },
+  "api": {
+    "baseUrl": "http://localhost:8081/api/v1"
+  }
+}

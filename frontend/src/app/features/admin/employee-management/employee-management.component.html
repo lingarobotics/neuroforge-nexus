@@ -1,0 +1,71 @@
+<div class="page-container">
+  <div class="page-header">
+    <div>
+      <h1 class="page-title">Employee Management</h1>
+      <p class="page-subtitle">Provision employees and manage employment lifecycle.</p>
+    </div>
+
+  </div>
+
+  @if (errorMessage) { <div class="alert alert-error">{{ errorMessage }}</div> }
+  @if (successMessage) { <div class="alert alert-success">{{ successMessage }}</div> }
+
+  @if (canProvision()) {
+    <div class="card">
+      <h2>Provision employee</h2>
+      <form (ngSubmit)="provisionEmployee()" class="login-form">
+        <div class="form-group">
+          <label class="form-label" for="employeeName">Name</label>
+          <input id="employeeName" class="form-control" [(ngModel)]="name" name="name" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="employeeEmail">Email</label>
+          <input id="employeeEmail" type="email" class="form-control" [(ngModel)]="email" name="email" required />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="employeeRole">Application role</label>
+          <select id="employeeRole" class="form-control" [(ngModel)]="role" name="role" required>
+            @for (option of roleOptions; track option.value) {
+              <option [ngValue]="option.value">{{ option.label }}</option>
+            }
+          </select>
+        </div>
+        <button type="submit" class="btn btn-primary" [disabled]="isLoading">Provision employee</button>
+      </form>
+    </div>
+  }
+
+  <div class="card">
+    <table class="table">
+      <thead>
+        <tr>
+          <th>User ID</th>
+          <th>Name</th>
+          <th>Email</th>
+          <th>Role</th>
+          <th>Employment Status</th>
+        </tr>
+      </thead>
+      <tbody>
+        @for (employee of employees; track employee.userId) {
+          <tr>
+            <td>{{ employee.userId }}</td>
+            <td>{{ employee.name }}</td>
+            <td>{{ employee.email }}</td>
+            <td>{{ employee.role }}</td>
+            <td>
+              {{ employee.employmentStatus }}
+              @if (nextStatus(employee.employmentStatus); as next) {
+                <button class="btn btn-outline" type="button" (click)="changeStatus(employee)">
+                  Move to {{ next }}
+                </button>
+              }
+            </td>
+          </tr>
+        } @empty {
+          <tr><td colspan="5">{{ isLoading ? 'Loading employees...' : 'No employees found.' }}</td></tr>
+        }
+      </tbody>
+    </table>
+  </div>
+</div>

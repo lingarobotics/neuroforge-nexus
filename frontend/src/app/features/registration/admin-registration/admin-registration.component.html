@@ -1,0 +1,53 @@
+<div class="page-container">
+  <div class="card" style="max-width: 480px; margin: 0 auto;">
+    <div class="page-header">
+      <h1 class="page-title">Initial Administrator Registration</h1>
+      <p class="page-subtitle">
+        Exclusively for the first administrator account setup.
+      </p>
+    </div>
+
+    @if (!isCompleted) {
+      @if (errorMessage) {
+        <div class="alert alert-error">{{ errorMessage }}</div>
+      }
+
+      @if (successMessage) {
+        <div class="alert alert-success">{{ successMessage }}</div>
+      }
+
+      <form (ngSubmit)="onSubmit()" class="login-form">
+        <div class="form-group">
+          <label class="form-label" for="email">Email Address</label>
+          <input
+            type="email"
+            id="email"
+            class="form-control"
+            [(ngModel)]="email"
+            name="email"
+            placeholder="admin@example.com"
+            required
+          />
+          <p style="font-size: 0.8rem; color: #64748b; margin-top: 0.25rem;">
+            Only the configured administrator email is authorized.
+          </p>
+        </div>
+
+        <button type="submit" class="btn btn-primary" [disabled]="isLoading">
+          @if (isLoading) {
+            Registering...
+          } @else {
+            Request Registration
+          }
+        </button>
+      </form>
+    } @else {
+      <div class="alert alert-success">
+        <strong>Registration complete.</strong> You can now sign in.
+      </div>
+      <a routerLink="/login" class="btn btn-primary mt-3">Go to Sign In</a>
+    }
+
+    <a routerLink="/login" class="btn btn-outline mt-3">Already have an account? Sign in</a>
+  </div>
+</div>

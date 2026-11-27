@@ -1,0 +1,29 @@
+<nav class="navbar">
+  <a routerLink="/" class="navbar-link navbar-brand">
+    <span class="brand-accent">NF</span> NeuroForge Nexus
+  </a>
+
+  <div class="navbar-links">
+    @if (authState.isAuthenticated()) {
+      <a routerLink="/dashboard" class="navbar-link">Dashboard</a>
+      <a routerLink="/profile" class="navbar-link">Profile</a>
+      @if (authState.getRoles().includes('ADMIN')) {
+        <a routerLink="/admin/employees" class="navbar-link">Employee Management</a>
+        <a routerLink="/admin/projects" class="navbar-link">Projects</a>
+      }
+      <button class="btn btn-outline" (click)="onLogout()">Sign out</button>
+    } @else {
+      <a routerLink="/login" class="btn btn-primary">Sign in</a>
+    }
+  </div>
+</nav>
+
+<main class="page-container">
+  @if (authState.initializationError$ | async; as initializationError) {
+    <div class="alert alert-error" role="alert">
+      {{ initializationError }}
+      <a routerLink="/register-admin">Initial administrator setup</a>
+    </div>
+  }
+  <router-outlet></router-outlet>
+</main>

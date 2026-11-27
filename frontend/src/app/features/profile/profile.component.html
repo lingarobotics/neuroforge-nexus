@@ -1,0 +1,40 @@
+<div class="page-container">
+  <div class="page-header">
+    <div>
+      <h1 class="page-title">My Profile</h1>
+      <p class="page-subtitle">View and manage your personal profile information.</p>
+    </div>
+    <a routerLink="/dashboard" class="btn btn-outline">Back to Dashboard</a>
+  </div>
+
+  @if (profile) {
+    <div class="card">
+      <div class="form-group">
+        <label class="form-label">Application User ID</label>
+        <p class="form-control" readonly>{{ profile.userId }}</p>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Keycloak Subject ID</label>
+        <p class="form-control" readonly>{{ profile.keycloakSubject }}</p>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Full Name</label>
+        <p class="form-control">{{ profile.name }}</p>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Email</label>
+        <p class="form-control">{{ profile.email }}</p>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Application Role</label>
+        <span class="badge badge-primary">{{ profile.role }}</span>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Employment Status</label>
+        <span class="badge badge-success">{{ profile.employmentStatus }}</span>
+      </div>
+    </div>
+  } @else {
+    <div class="alert alert-info">Profile information not available.</div>
+  }
+</div>

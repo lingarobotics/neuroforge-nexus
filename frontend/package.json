@@ -1,0 +1,39 @@
+{
+  "name": "neuroforge-nexus-frontend",
+  "version": "1.0.0-milestone1",
+  "description": "NeuroForge Nexus - Angular 20 Frontend",
+  "scripts": {
+    "ng": "ng",
+    "start": "ng serve",
+    "build": "ng build",
+    "watch": "ng build --watch --configuration development",
+    "test": "ng test"
+  },
+  "private": true,
+  "dependencies": {
+    "@angular/animations": "20.3.35",
+    "@angular/common": "20.3.35",
+    "@angular/compiler": "20.3.35",
+    "@angular/core": "20.3.35",
+    "@angular/forms": "20.3.35",
+    "@angular/platform-browser": "20.3.35",
+    "@angular/platform-browser-dynamic": "20.3.35",
+    "@angular/router": "20.3.35",
+    "keycloak-js": "^26.0.7",
+    "rxjs": "~7.8.0",
+    "tslib": "^2.3.0",
+    "zone.js": "~0.15.0"
+  },
+  "devDependencies": {
+    "@angular-devkit/build-angular": "^20.3.43",
+    "@angular/cli": "^20.3.43",
+    "@angular/compiler-cli": "20.3.35",
+    "@types/jasmine": "^5.1.15",
+    "jasmine-core": "^5.13.0",
+    "karma": "^6.4.4",
+    "karma-chrome-launcher": "^3.2.0",
+    "karma-jasmine": "^5.1.0",
+    "karma-jasmine-html-reporter": "^2.3.0",
+    "typescript": "~5.8.0"
+  }
+}

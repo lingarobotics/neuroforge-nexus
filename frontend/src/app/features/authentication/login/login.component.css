@@ -1,0 +1,11 @@
+/* Login component styles - global styles in styles.css handle most layout */
+.login-form {
+  display: flex;
+  flex-direction: column;
+  gap: 1rem;
+}
+
+.login-footer {
+  border-top: 1px solid #e5e7eb;
+  padding-top: 1rem;
+}

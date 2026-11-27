@@ -1,0 +1,59 @@
+<div class="login-container">
+  <div class="login-card">
+    <div class="login-header">
+      <div class="login-logo">NF</div>
+      <h1 class="login-title">NeuroForge Nexus</h1>
+      <p class="login-subtitle">Software Delivery Coordination Platform</p>
+    </div>
+
+    @if (errorMessage) {
+      <div class="alert alert-error">{{ errorMessage }}</div>
+    }
+
+    <form (ngSubmit)="onSubmit()" class="login-form">
+      <div class="form-group">
+        <label class="form-label" for="loginId">Login ID or email</label>
+        <input
+          type="text"
+          id="loginId"
+          class="form-control"
+          [(ngModel)]="loginId"
+          name="loginId"
+          placeholder="Enter your email or login ID"
+          required
+        />
+      </div>
+
+      <div class="form-group">
+        <label class="form-label" for="requestedRole">Role</label>
+        <select
+          id="requestedRole"
+          class="form-control"
+          [(ngModel)]="requestedRole"
+          name="requestedRole"
+          required
+        >
+          @for (role of roleOptions; track role.value) {
+            <option [value]="role.value">{{ role.label }}</option>
+          }
+        </select>
+      </div>
+
+      <div class="form-group">
+        <button type="submit" class="btn btn-primary" [disabled]="isLoading">
+          @if (isLoading) {
+            Signing in...
+          } @else {
+            Sign in
+          }
+        </button>
+      </div>
+    </form>
+
+    <div class="login-footer mt-4">
+      <p class="text-center" style="font-size: 0.85rem; color: #64748b;">
+        Credentials are entered on the secure NeuroForge Nexus login page.
+      </p>
+    </div>
+  </div>
+</div>

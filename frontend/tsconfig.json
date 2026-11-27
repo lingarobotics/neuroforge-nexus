@@ -1,0 +1,36 @@
+{
+  "compileOnSave": false,
+  "compilerOptions": {
+    "baseUrl": "./",
+    "outDir": "./dist/out-tsc",
+    "forceConsistentCasingInFileNames": true,
+    "strict": true,
+    "noImplicitOverride": true,
+    "noPropertyAccessFromIndexSignature": false,
+    "noImplicitReturns": true,
+    "noFallthroughCasesInSwitch": true,
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "lib": ["ES2022", "dom"],
+    "sourceMap": true,
+    "resolveJsonModule": true,
+    "esModuleInterop": true,
+    "allowSyntheticDefaultImports": true,
+    "strictNullChecks": true,
+    "strictFunctionTypes": true,
+    "strictBindCallApply": true,
+    "strictPropertyInitialization": true,
+    "noImplicitAny": true
+  },
+  "angularCompilerOptions": {
+    "enableI18nLegacyModeIdFormat": false,
+    "strictInjectionParameters": true,
+    "strictInputTypes": true,
+    "strictOutputTypes": true,
+    "strictNullInputTypes": true,
+    "strictStandalone": true,
+    "strictDecorators": true
+  },
+  "exclude": ["src/test.ts", "**/*.spec.ts"]
+}
