@@ -408,9 +408,14 @@ Do not use it unless a complete local environment reset is intended.
 | `docs/` | Technical documentation |
 | `doc/MILESTONE_ONE.md` | Milestone 1 implementation record |
 
-## Repository
 
-GitHub: https://github.com/lingarobotics/neuroforge-nexus
+---
+## Author
+
+**Ramalingam Jayavelu**  
+Java Virtual Intern, Infosys Springboard
+
+[contact@linga.engineer](mailto:contact@linga.engineer)
 
 ---
 
