@@ -1,0 +1,84 @@
+{
+  "realm": "neuroforge-nexus",
+  "enabled": true,
+  "displayName": "NeuroForge Nexus",
+  "registrationAllowed": false,
+  "registrationEmailAsUsername": false,
+  "rememberMe": true,
+  "verifyEmail": true,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": true,
+  "editUsernameAllowed": false,
+  "bruteForceProtected": true,
+  "permanentLockout": false,
+  "sslRequired": "external",
+  "loginTheme": "neuroforge-nexus",
+  "accountTheme": "neuroforge-nexus",
+  "defaultSignatureAlgorithm": "RS256",
+  "internationalizationEnabled": false,
+  "supportedLocales": ["en"],
+  "defaultLocale": "en",
+  "clients": [
+    {
+      "clientId": "neuroforge-client",
+      "name": "NeuroForge Nexus Angular Client",
+      "enabled": true,
+      "redirectUris": ["http://localhost:4200/*"],
+      "webOrigins": ["http://localhost:4200"],
+      "publicClient": true,
+      "protocol": "openid-connect",
+      "attributes": {
+        "pkce.code.challenge.method": "S256",
+        "pkce.required": "true",
+        "use.refresh.tokens": "true",
+        "standard.flow.enabled": "true",
+        "implicit.flow.enabled": "false",
+        "client.direct.grant.enabled": "false",
+        "service.accounts.enabled": "false",
+        "post.logout.redirect.uris": "http://localhost:4200/*"
+      },
+      "defaultClientScopes": ["web-origins", "role_list", "profile", "email", "basic"],
+      "standardFlowEnabled": true,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "authorizationServicesEnabled": false,
+      "frontchannelLogout": false,
+      "fullScopeAllowed": false,
+      "protocolMappers": [
+        {
+          "name": "audience",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": {
+            "included.custom.audience": "neuroforge-api",
+            "id.token.claim": "false",
+            "access.token.claim": "true",
+            "always.include.value.in.token": "true"
+          }
+        }
+      ]
+    },
+    {
+      "clientId": "neuroforge-backend",
+      "name": "NeuroForge Nexus Backend Service",
+      "enabled": true,
+      "clientAuthenticatorType": "client-secret",
+      "publicClient": false,
+      "protocol": "openid-connect",
+      "redirectUris": [],
+      "webOrigins": [],
+      "standardFlowEnabled": false,
+      "implicitFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": true,
+      "authorizationServicesEnabled": false,
+      "fullScopeAllowed": false
+    }
+  ],
+  "requiredActions": [
+    { "alias": "VERIFY_EMAIL", "name": "Verify Email", "enabled": true, "defaultAction": false, "priority": 10 },
+    { "alias": "UPDATE_PASSWORD", "name": "Update Password", "enabled": true, "defaultAction": false, "priority": 20 }
+  ]
+}

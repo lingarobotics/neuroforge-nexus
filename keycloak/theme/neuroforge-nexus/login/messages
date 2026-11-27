@@ -1,0 +1,18 @@
+# ============================================================================
+# NeuroForge Nexus - Login Theme Messages
+# ============================================================================
+kc.login.title=NeuroForge Nexus
+kc.login.subtitle=Software Delivery Coordination Platform
+kc.login.sign-in=Sign in
+kc.login.username=Login ID or email
+kc.login.password=Password
+kc.login.role=Role
+kc.login.role.admin=Admin
+kc.login.role.project_manager=Project Manager
+kc.login.role.developer=Developer
+kc.login.role.tester=Tester
+kc.login.role.devops=DevOps Engineer
+kc.login.register=Contact your administrator to create an account
+kc.login.forgot-password=Forgot your password?
+kc.login.error=Invalid login ID or password. Please try again.
+kc.login.error.generic=Unable to complete login. Please try again.

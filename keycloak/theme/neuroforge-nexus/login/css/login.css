@@ -1,0 +1,146 @@
+/* ============================================================================
+   NeuroForge Nexus - Keycloak Login Theme CSS
+   ============================================================================ */
+
+.neuroforge-branding {
+    text-align: center;
+    margin-bottom: 2rem;
+}
+
+.neuroforge-logo {
+    width: 48px;
+    height: 48px;
+    background: linear-gradient(135deg, #6366f1, #4f46e5);
+    border-radius: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    color: #ffffff;
+    font-weight: 800;
+    font-size: 1.5rem;
+    margin-bottom: 0.75rem;
+    box-shadow: 0 4px 6px -1px rgba(99, 102, 241, 0.3);
+}
+
+.neuroforge-title {
+    font-size: 1.75rem;
+    font-weight: 700;
+    color: #1f2937;
+    margin: 0;
+}
+
+.neuroforge-subtitle {
+    font-size: 0.95rem;
+    color: #6b7280;
+    margin-top: 0.25rem;
+}
+
+.neuroforge-divider {
+    display: flex;
+    align-items: center;
+    text-align: center;
+    margin: 1.5rem 0;
+    color: #9ca3af;
+    font-size: 0.875rem;
+}
+
+.neuroforge-divider::before,
+.neuroforge-divider::after {
+    content: "";
+    flex: 1;
+    border-bottom: 1px solid #e5e7eb;
+}
+
+.neuroforge-divider span {
+    padding: 0 0.75rem;
+}
+
+.neuroforge-button {
+    width: 100%;
+    padding: 0.875rem;
+    background: linear-gradient(135deg, #6366f1, #4f46e5);
+    color: #ffffff;
+    border: none;
+    border-radius: 6px;
+    font-weight: 600;
+    font-size: 1rem;
+    cursor: pointer;
+    transition: all 0.2s ease;
+}
+
+.neuroforge-button:hover {
+    background: linear-gradient(135deg, #4f46e5, #4338ca);
+    transform: translateY(-1px);
+    box-shadow: 0 4px 12px rgba(99, 102, 241, 0.3);
+}
+
+.neuroforge-button:active {
+    transform: translateY(0);
+}
+
+.neuroforge-register {
+    color: #4f46e5;
+    text-decoration: none;
+    font-size: 0.875rem;
+    margin-right: 1rem;
+}
+
+.neuroforge-register:hover {
+    text-decoration: underline;
+}
+
+.kc-forgot-password-link {
+    color: #4f46e5;
+    text-decoration: none;
+    font-size: 0.875rem;
+}
+
+.kc-forgot-password-link:hover {
+    text-decoration: underline;
+}
+
+.kc-form-group {
+    margin-bottom: 1rem;
+}
+
+.kc-form-group label {
+    display: block;
+    margin-bottom: 0.375rem;
+    font-weight: 600;
+    color: #374151;
+    font-size: 0.875rem;
+}
+
+.kc-form-group input,
+.kc-form-group select {
+    width: 100%;
+    padding: 0.625rem 0.875rem;
+    border: 1px solid #d1d5db;
+    border-radius: 6px;
+    font-size: 0.95rem;
+    transition: border-color 0.2s ease, box-shadow 0.2s ease;
+}
+
+.kc-form-group input:focus,
+.kc-form-group select:focus {
+    outline: none;
+    border-color: #6366f1;
+    box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.1);
+}
+
+.kc-form-options {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    margin-top: 1rem;
+}
+
+.kc-form-options a {
+    font-size: 0.875rem;
+}
+
+#kc-social-login-separator {
+    margin: 2rem 0;
+    border: none;
+    border-top: 1px solid #e5e7eb;
+}

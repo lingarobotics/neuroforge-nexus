@@ -1,0 +1,28 @@
+{
+  "clientId": "neuroforge-backend",
+  "name": "NeuroForge Nexus Backend Service Client",
+  "description": "Confidential service account client for backend administrative provisioning via Keycloak Admin API",
+  "enabled": true,
+  "clientAuthenticatorType": "client-secret",
+  "redirectUris": [],
+  "webOrigins": [],
+  "publicClient": false,
+  "protocol": "openid-connect",
+  "attributes": {
+    "pkce.required": "false",
+    "use.refresh.tokens": "true",
+    "standard.flow.enabled": "false",
+    "implicit.flow.enabled": "false",
+    "client.direct.grant.enabled": "false",
+    "service.accounts.enabled": "true",
+    "authorization.services.enabled": "false"
+  },
+  "defaultClientScopes": ["web-origins", "role_list", "profile", "email"],
+  "standardFlowEnabled": false,
+  "implicitFlowEnabled": false,
+  "directAccessGrantsEnabled": false,
+  "serviceAccountsEnabled": true,
+  "authorizationServicesEnabled": false,
+  "frontchannelLogout": false,
+  "fullScopeAllowed": false,
+}

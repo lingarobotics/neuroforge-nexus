@@ -1,0 +1,18 @@
+# ============================================================================
+# NeuroForge Nexus - Common Theme Messages
+# ============================================================================
+kc.account.title=Account - NeuroForge Nexus
+kc.account.profile=Profile
+kc.account.security=Security
+kc.account.account=Account
+kc.account.delete=Delete account
+kc.account.email=Email
+kc.account.name=Name
+kc.account.username=Username
+kc.account.language=Language
+kc.account.change-password=Change password
+kc.account.save=Save
+kc.account.cancel=Cancel
+kc.account.logout=Sign out
+kc.account.back=Back
+kc.account.error=An error occurred. Please try again.
