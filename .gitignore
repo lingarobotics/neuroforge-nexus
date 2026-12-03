@@ -1,7 +1,18 @@
+# Environment secrets
 .env
 .env.*
 !.env.example
+
+# Backend build output
 backend/target/
+
+# Frontend dependencies and build output
 frontend/node_modules/
 frontend/.angular/
 frontend/dist/
+
+# Azure Functions build output
+azure-functions/**/target/
+
+# Keycloak custom provider build output
+keycloak/email-sender-brevo/target/
