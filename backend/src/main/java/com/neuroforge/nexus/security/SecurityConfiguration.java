@@ -19,8 +19,10 @@ import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.cors.CorsConfiguration;
 import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
+import org.springframework.security.config.annotation.web.configuration.EnableWebSecurity;
 
 @Configuration
+@EnableWebSecurity
 @EnableMethodSecurity
 public class SecurityConfiguration {
     @Bean
@@ -33,6 +35,9 @@ public class SecurityConfiguration {
                 .authorizeHttpRequests(authorize -> authorize
                         .requestMatchers("/actuator/health", "/v3/api-docs/**", "/swagger-ui/**", "/swagger-ui.html")
                         .permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/forgot-password").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/auth/admin-transfer-registration").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/v1/webhooks/brevo").permitAll()
                         .requestMatchers(HttpMethod.OPTIONS, "/**").permitAll()
                         .anyRequest().authenticated())
                 .oauth2ResourceServer(resourceServer -> resourceServer.jwt(Customizer.withDefaults()))
@@ -43,25 +48,31 @@ public class SecurityConfiguration {
     JwtDecoder jwtDecoder(
             @Value("${spring.security.oauth2.resourceserver.jwt.issuer-uri}") String issuer,
             @Value("${spring.security.oauth2.resourceserver.jwt.jwk-set-uri}") String jwkSetUri,
-            @Value("${jwt.audience}") String audience) {
+            @Value("${jwt.audience}") String audience,
+            @Value("${notice.timer.client-id:neuroforge-notice-scheduler}") String timerClientId) {
         NimbusJwtDecoder decoder = NimbusJwtDecoder.withJwkSetUri(jwkSetUri).build();
         OAuth2TokenValidator<Jwt> issuerValidator = JwtValidators.createDefaultWithIssuer(issuer);
-        OAuth2TokenValidator<Jwt> claimsValidator = jwt -> {
-            boolean requiredClaimsPresent = jwt.getSubject() != null
-                    && !jwt.getSubject().isBlank()
-                    && jwt.getClaimAsString("email") != null
-                    && jwt.getClaimAsString("email").contains("@");
-            if (!requiredClaimsPresent || !jwt.getAudience().contains(audience)) {
-                return OAuth2TokenValidatorResult.failure(
-                        new OAuth2Error("invalid_token", "Required identity claims or API audience are missing", null));
-            }
-            return OAuth2TokenValidatorResult.success();
-        };
+        OAuth2TokenValidator<Jwt> claimsValidator = requiredClaimsValidator(audience, timerClientId);
         decoder.setJwtValidator(jwt -> {
             OAuth2TokenValidatorResult issuerResult = issuerValidator.validate(jwt);
             return issuerResult.hasErrors() ? issuerResult : claimsValidator.validate(jwt);
         });
         return decoder;
+    }
+
+    static OAuth2TokenValidator<Jwt> requiredClaimsValidator(String audience, String timerClientId) {
+        return jwt -> {
+            boolean schedulerClient = timerClientId.equals(jwt.getClaimAsString("azp"));
+            boolean requiredUserClaimsPresent = jwt.getSubject() != null
+                    && !jwt.getSubject().isBlank()
+                    && jwt.getClaimAsString("email") != null
+                    && jwt.getClaimAsString("email").contains("@");
+            if ((!schedulerClient && !requiredUserClaimsPresent) || !jwt.getAudience().contains(audience)) {
+                return OAuth2TokenValidatorResult.failure(
+                        new OAuth2Error("invalid_token", "Required identity claims or API audience are missing", null));
+            }
+            return OAuth2TokenValidatorResult.success();
+        };
     }
 
     @Bean

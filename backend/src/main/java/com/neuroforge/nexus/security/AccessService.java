@@ -22,7 +22,7 @@ public class AccessService {
             return Optional.empty();
         }
         return users.findByKeycloakSubject(jwt.getToken().getSubject())
-                .filter(user -> user.employmentStatus == EmploymentStatus.ACTIVE);
+                .filter(user -> user.employmentStatus != EmploymentStatus.TERMINATED);
     }
 
     public boolean hasRole(Authentication authentication, AppRole role) {
