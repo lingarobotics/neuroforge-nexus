@@ -27,7 +27,12 @@ services:
   # Port 8080 (reserved for Keycloak; backend uses 8081)
   # --------------------------------------------------------------------------
   keycloak:
-    image: quay.io/keycloak/keycloak:26.0.7
+    image: neuroforge-keycloak:26.0.7-brevo
+    build:
+      context: .
+      dockerfile: keycloak/email-sender-brevo/Dockerfile
+      args:
+        KC_SPI_EMAIL_SENDER_PROVIDER_DEFAULT: brevo
     container_name: nexus-keycloak
     ports:
       - "${KEYCLOAK_PORT:-8082}:8080"
@@ -42,8 +47,13 @@ services:
       KC_HTTP_ENABLED: "true"
       KC_HTTP_PORT: 8080
       KC_HOSTNAME_STRICT: "true"
-      KC_HOSTNAME: http://${KC_HOSTNAME:-localhost}:${KEYCLOAK_PORT:-8082}
+      KC_HOSTNAME: http://localhost:4200/auth
+      KC_HTTP_RELATIVE_PATH: /auth
+      KC_PROXY_HEADERS: xforwarded
       KC_HEALTH_ENABLED: "true"
+      BREVO_API_KEY: ${BREVO_API_KEY:-}
+      BREVO_SENDER_EMAIL: ${BREVO_SENDER_EMAIL:-}
+      BREVO_SENDER_NAME: ${BREVO_SENDER_NAME:-NeuroForge Nexus}
     command: start-dev --import-realm
     depends_on:
       postgres:
@@ -69,6 +79,7 @@ services:
       KEYCLOAK_ADMIN_PASSWORD: ${KEYCLOAK_ADMIN_PASSWORD:?Set KEYCLOAK_ADMIN_PASSWORD in .env}
       KEYCLOAK_ADMIN_CLIENT_SECRET: ${KEYCLOAK_ADMIN_CLIENT_SECRET:-}
       KEYCLOAK_REALM: neuroforge-nexus
+      NOTICE_TIMER_CLIENT_SECRET: ${NOTICE_TIMER_CLIENT_SECRET:-}
     volumes:
       - ./keycloak/bootstrap.sh:/opt/keycloak/bootstrap.sh:ro
     depends_on:

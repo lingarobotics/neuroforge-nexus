@@ -1,4 +1,4 @@
-﻿<#import "template.ftl" as layout>
+<#import "template.ftl" as layout>
 
 <@layout.registrationLayout displayMessage=true; section>
 
@@ -32,11 +32,18 @@
 
         <div class="kc-form-group">
             <label for="password">${msg("password")}</label>
-            <input id="password"
+            <div class="password-input-wrapper">
+                <input id="password"
                    class="form-control"
                    name="password"
                    type="password"
                    autocomplete="current-password"/>
+                <button type="button" id="password-toggle"
+                        aria-label="Show password"
+                        aria-pressed="false">
+                    Show password
+                </button>
+            </div>
         </div>
 
         <div class="kc-form-group kc-full-width">
@@ -59,14 +66,9 @@
 
 <#elseif section = "info">
 
-    <#if realm.password && realm.registrationAllowed && !registrationDisabled??>
-        <div class="neuroforge-register">
-            <span>${msg("noAccount")}</span>
-            <a href="${url.registrationUrl}">
-                ${msg("doRegister")}
-            </a>
-        </div>
-    </#if>
+    <div class="neuroforge-register">
+        Don't have an account? Contact your administrator.
+    </div>
 
 <#elseif section = "socialProviders">
 
@@ -82,4 +84,26 @@
 
 </#if>
 
+<script>
+(function() {
+    var toggle = document.getElementById('password-toggle');
+    var passwordInput = document.getElementById('password');
+    if (toggle && passwordInput) {
+        toggle.addEventListener('click', function() {
+            var type = passwordInput.getAttribute('type');
+            if (type === 'password') {
+                passwordInput.setAttribute('type', 'text');
+                toggle.setAttribute('aria-pressed', 'true');
+                toggle.setAttribute('aria-label', 'Hide password');
+                toggle.textContent = 'Hide password';
+            } else {
+                passwordInput.setAttribute('type', 'password');
+                toggle.setAttribute('aria-pressed', 'false');
+                toggle.setAttribute('aria-label', 'Show password');
+                toggle.textContent = 'Show password';
+            }
+        });
+    }
+})();
+</script>
 </@layout.registrationLayout>
