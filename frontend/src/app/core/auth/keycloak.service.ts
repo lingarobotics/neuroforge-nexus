@@ -1,7 +1,8 @@
-import { Injectable } from '@angular/core';
+import { inject, Injectable } from '@angular/core';
 import { BehaviorSubject } from 'rxjs';
 import Keycloak from 'keycloak-js';
 import { AppRole } from '../../shared/models/role.model';
+import { AuthStateService } from './auth-state.service';
 
 export interface KeycloakConfig {
   url: string;
@@ -20,6 +21,7 @@ interface RuntimeConfig {
   providedIn: 'root'
 })
 export class KeycloakService {
+  private readonly authState = inject(AuthStateService);
   private keycloakInstance: Keycloak | null = null;
   private authenticatedSubject = new BehaviorSubject<boolean>(false);
   private tokenSubject = new BehaviorSubject<string | null>(null);
@@ -58,9 +60,10 @@ export class KeycloakService {
     if (!this.keycloakInstance) {
       throw new Error('Keycloak not initialized');
     }
-
     if (requestedRole) {
       sessionStorage.setItem('neuroforge.requestedRole', requestedRole);
+    } else {
+      sessionStorage.removeItem('neuroforge.requestedRole');
     }
     await this.keycloakInstance.login({
       loginHint,
@@ -68,12 +71,30 @@ export class KeycloakService {
     });
   }
 
+  async changePassword(): Promise<void> {
+    if (!this.keycloakInstance) {
+      throw new Error('Keycloak not initialized');
+    }
+
+    await this.keycloakInstance.login({
+      action: 'UPDATE_PASSWORD',
+      redirectUri: window.location.origin + '/profile'
+    });
+  }
+
+  clearLocalState(): void {
+    this.authState.clearSession();
+    this.authenticatedSubject.next(false);
+    this.tokenSubject.next(null);
+  }
+
   logout(): void {
+    this.clearLocalState();
     if (!this.keycloakInstance) {
       return;
     }
     void this.keycloakInstance.logout({
-      redirectUri: window.location.origin
+      redirectUri: window.location.origin + '/login'
     });
   }
 

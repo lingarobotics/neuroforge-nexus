@@ -1,7 +1,4 @@
-import {
-  inject,
-  Injector
-} from '@angular/core';
+import { inject } from '@angular/core';
 import {
   HttpInterceptorFn,
   HttpRequest,
@@ -12,18 +9,20 @@ import {
 import { Observable, throwError } from 'rxjs';
 import { catchError } from 'rxjs/operators';
 import { Router } from '@angular/router';
+import { KeycloakService } from '../auth/keycloak.service';
 
 export const errorInterceptor: HttpInterceptorFn = (
-  req: HttpRequest<any>,
+  req: HttpRequest<unknown>,
   next: HttpHandlerFn
-): Observable<HttpEvent<any>> => {
+): Observable<HttpEvent<unknown>> => {
   const router = inject(Router);
+  const keycloak = inject(KeycloakService);
 
   return next(req).pipe(
     catchError((error: HttpErrorResponse) => {
       if (error.status === 401) {
-        // Unauthorized - redirect to login
-        router.navigate(['/login']);
+        keycloak.clearLocalState();
+        void router.navigate(['/login']);
       }
 
       return throwError(() => error);

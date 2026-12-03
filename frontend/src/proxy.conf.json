@@ -1,0 +1,14 @@
+{
+  "/auth": {
+    "target": "http://localhost:8082",
+    "secure": false,
+    "changeOrigin": true,
+    "logLevel": "debug",
+    "headers": {
+      "x-forwarded-host": "localhost:4200",
+      "x-forwarded-proto": "http",
+      "x-forwarded-for": "127.0.0.1",
+      "x-forwarded-prefix": "/auth"
+    }
+  }
+}
