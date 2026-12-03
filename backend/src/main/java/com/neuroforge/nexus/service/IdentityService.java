@@ -3,112 +3,116 @@ package com.neuroforge.nexus.service;
 import com.neuroforge.nexus.api.ApiModels.SessionDto;
 import com.neuroforge.nexus.domain.AppRole;
 import com.neuroforge.nexus.domain.AuditLog;
+import com.neuroforge.nexus.domain.CredentialStatus;
 import com.neuroforge.nexus.domain.EmploymentStatus;
-import com.neuroforge.nexus.domain.InitialAdminRegistration;
 import com.neuroforge.nexus.domain.UserAccount;
 import com.neuroforge.nexus.repository.AuditLogRepository;
-import com.neuroforge.nexus.repository.InitialAdminRegistrationRepository;
 import com.neuroforge.nexus.repository.UserRepository;
-import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.Optional;
+import java.util.UUID;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.annotation.Value;
+import org.springframework.http.HttpStatus;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.server.ResponseStatusException;
-import org.springframework.http.HttpStatus;
 
 @Service
 public class IdentityService {
+    public static final String ADMIN_APPLICATION_ID = "ADMIN";
+    private static final Logger logger = LoggerFactory.getLogger(IdentityService.class);
+    private static final int PASSWORD_RESET_LIFESPAN_SECONDS = 900;
+
     private final UserRepository users;
-    private final InitialAdminRegistrationRepository registrationRepository;
     private final AuditLogRepository auditLogs;
     private final org.springframework.jdbc.core.JdbcTemplate jdbc;
-    private final String authorizedAdminEmail;
+    private final KeycloakAdminClient keycloak;
+    private final String frontendUrl;
+    private final String publicClientId;
 
     public IdentityService(
             UserRepository users,
-            InitialAdminRegistrationRepository registrationRepository,
             AuditLogRepository auditLogs,
             org.springframework.jdbc.core.JdbcTemplate jdbc,
-            @Value("${initial.admin.email:}") String authorizedAdminEmail) {
+            KeycloakAdminClient keycloak,
+            @Value("${app.frontend-url:http://localhost:4200}") String frontendUrl,
+            @Value("${keycloak.public-client-id:neuroforge-client}") String publicClientId) {
         this.users = users;
-        this.registrationRepository = registrationRepository;
         this.auditLogs = auditLogs;
         this.jdbc = jdbc;
-        this.authorizedAdminEmail = authorizedAdminEmail.trim().toLowerCase(Locale.ROOT);
+        this.keycloak = keycloak;
+        this.frontendUrl = frontendUrl.replaceAll("/+$", "");
+        this.publicClientId = publicClientId;
     }
 
     @Transactional
-    public SessionDto registerInitialAdmin(Jwt token) {
-        String email = token.getClaimAsString("email");
-        if (authorizedAdminEmail.isBlank() || email == null
-                || !authorizedAdminEmail.equals(email.trim().toLowerCase(Locale.ROOT))) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN,
-                    "The authenticated Keycloak account is not the configured initial administrator");
-        }
-
-        InitialAdminRegistration registration = registrationRepository.lockSingleton()
-                .orElseThrow(() -> new IllegalStateException("Initial administrator registration row is missing"));
-        if (!"PENDING".equals(registration.status) || users.existsByRole(AppRole.ADMIN)) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT,
-                    "Initial administrator registration has already been completed");
-        }
-
-        UserAccount user = new UserAccount();
-        user.keycloakSubject = token.getSubject();
-        user.email = email.trim().toLowerCase(Locale.ROOT);
-        user.name = token.getClaimAsString("name");
-        if (user.name == null || user.name.isBlank()) {
-            user.name = token.getClaimAsString("preferred_username");
-        }
-        if (user.name == null || user.name.isBlank()) {
-            user.name = user.email;
-        }
-        user.role = AppRole.ADMIN;
-        user.employmentStatus = EmploymentStatus.ACTIVE;
-        user.userId = formatUserId(AppRole.ADMIN, nextUserId(AppRole.ADMIN));
-        user = users.save(user);
-
-        registration.authorizedEmail = authorizedAdminEmail;
-        registration.status = "COMPLETED";
-        registration.completedAt = LocalDateTime.now();
-        registrationRepository.save(registration);
-        audit("INITIAL_ADMIN_REGISTERED", user);
-        return session(user, AppRole.ADMIN);
-    }
-
-    @Transactional(readOnly = true)
     public SessionDto currentSession(Jwt token, AppRole requestedRole) {
         UserAccount user = users.findByKeycloakSubject(token.getSubject())
-                .filter(account -> account.employmentStatus == EmploymentStatus.ACTIVE)
+                .filter(account -> account.employmentStatus != EmploymentStatus.TERMINATED)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.FORBIDDEN,
                         "No active employee account is associated with this Keycloak identity"));
+        if (user.credentialStatus == CredentialStatus.DELIVERED) {
+            user.credentialStatus = CredentialStatus.ACTIVE;
+            user = users.save(user);
+        }
         return session(user, requestedRole);
     }
 
-    public long nextUserId(AppRole role) {
+    @Transactional
+    public void requestPasswordReset(String rawEmail) {
+        String email = rawEmail.trim().toLowerCase(Locale.ROOT);
+        Optional<UserAccount> maybeUser = users.findByEmailIgnoreCase(email);
+        if (maybeUser.isEmpty()) {
+            return;
+        }
+        UserAccount user = maybeUser.get();
+        if (user.employmentStatus == EmploymentStatus.TERMINATED) {
+            audit("PASSWORD_RESET_BLOCKED_TERMINATED", user, Map.of("employmentStatus", user.employmentStatus.name()));
+            return;
+        }
+        try {
+            if (!keycloak.isUserEnabled(user.keycloakSubject)) {
+                audit("PASSWORD_RESET_BLOCKED_DISABLED", user, Map.of("reason", "Keycloak user disabled"));
+                return;
+            }
+            keycloak.sendExecuteActionsEmail(
+                    user.keycloakSubject,
+                    List.of("UPDATE_PASSWORD"),
+                    PASSWORD_RESET_LIFESPAN_SECONDS,
+                    publicClientId,
+                    frontendUrl + "/login");
+            audit("PASSWORD_RESET_REQUESTED", user, Map.of("role", user.role.name()));
+        } catch (RestClientException exception) {
+            logger.warn("Password reset action email request failed for userId={}", user.userId, exception);
+            audit("PASSWORD_RESET_FAILED", user, Map.of("error", "Keycloak reset email failed"));
+        }
+    }
+
+    public String nextEmployeeApplicationId() {
         Long sequence = jdbc.queryForObject(
                 "UPDATE user_id_sequences SET next_val = next_val + 1 WHERE role = ? RETURNING next_val - 1",
                 Long.class,
-                role.name());
+                "EMPLOYEE");
         if (sequence == null) {
-            throw new IllegalStateException("No user ID sequence configured for role " + role);
+            throw new IllegalStateException("No employee application ID sequence configured");
         }
-        return sequence;
+        return String.format(Locale.ROOT, "EMPLOYEE_%04d", sequence);
     }
 
-    public String formatUserId(AppRole role, long sequence) {
-        return role.name().replace("_", "") + "-" + String.format(Locale.ROOT, "%05d", sequence);
-    }
-
-    public void audit(String action, UserAccount actor) {
+    public void audit(String action, UserAccount actor, Map<String, Object> metadata) {
         AuditLog log = new AuditLog();
         log.actor = actor;
         log.action = action;
         log.targetType = "USER";
         log.targetId = actor == null ? null : actor.userId;
+        log.correlationId = UUID.randomUUID().toString();
+        log.metadata = metadata;
         auditLogs.save(log);
     }
 
