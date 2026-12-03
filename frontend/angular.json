@@ -43,7 +43,8 @@
         "serve": {
           "builder": "@angular-devkit/build-angular:dev-server",
           "options": {
-            "buildTarget": "neuroforge-nexus:build"
+            "buildTarget": "neuroforge-nexus:build",
+            "proxyConfig": "src/proxy.conf.json"
           },
           "configurations": {
             "production": {

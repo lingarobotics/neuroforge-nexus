@@ -26,6 +26,15 @@ public class InitialAdminRegistration {
     @Column(name = "correlation_id", length = 255)
     public String correlationId;
 
+    @Column(name = "keycloak_subject", length = 255)
+    public String keycloakSubject;
+
+    @Column(name = "verification_expires_at")
+    public LocalDateTime verificationExpiresAt;
+
+    @Column(name = "processing_until")
+    public LocalDateTime processingUntil;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     public LocalDateTime createdAt;

@@ -1,7 +1,7 @@
 import { Component, inject, OnInit } from '@angular/core';
 import { CommonModule } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-import { Router } from '@angular/router';
+import { Router, RouterLink } from '@angular/router';
 import { KeycloakService } from '../../../core/auth/keycloak.service';
 import { AuthStateService } from '../../../core/auth/auth-state.service';
 import { AppRole, ROLE_OPTIONS } from '../../../shared/models/role.model';
@@ -9,7 +9,7 @@ import { AppRole, ROLE_OPTIONS } from '../../../shared/models/role.model';
 @Component({
   selector: 'app-login',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, RouterLink],
   templateUrl: './login.component.html',
   styleUrl: './login.component.css'
 })
@@ -32,7 +32,7 @@ export class LoginComponent implements OnInit {
   }
 
   async onSubmit(): Promise<void> {
-    if (!this.loginId || !this.requestedRole) {
+    if (!this.loginId.trim() || !this.requestedRole) {
       this.errorMessage = 'Please enter your login ID/email and select a role.';
       return;
     }

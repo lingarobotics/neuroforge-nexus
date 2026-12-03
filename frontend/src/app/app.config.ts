@@ -9,6 +9,7 @@ import { KeycloakService } from './core/auth/keycloak.service';
 import { AuthStateService } from './core/auth/auth-state.service';
 import { ApiResponse } from './shared/models/api.model';
 import { SessionContext } from './shared/models/auth.model';
+import { APP_ROLES } from './shared/models/role.model';
 
 export const appConfig: ApplicationConfig = {
   providers: [
@@ -24,7 +25,9 @@ export const appConfig: ApplicationConfig = {
           return;
         }
         try {
-          const requestedRole = sessionStorage.getItem('neuroforge.requestedRole');
+          const requestedRole = APP_ROLES.find(
+            (role) => role === sessionStorage.getItem('neuroforge.requestedRole')
+          );
           const url = new URL(`${keycloak.getApiBaseUrl()}/auth/me`);
           if (requestedRole) {
             url.searchParams.set('requestedRole', requestedRole);
@@ -40,7 +43,7 @@ export const appConfig: ApplicationConfig = {
         } catch (error) {
           authState.clearSession();
           authState.setInitializationError(
-            'Your identity could not be matched to an active NeuroForge account. Use initial administrator registration if you are setting up the first administrator, or contact an administrator.'
+            'Your identity could not be matched to an active NeuroForge account. Contact an administrator if you need access.'
           );
           console.error('Authenticated user profile could not be loaded from the API', error);
         }

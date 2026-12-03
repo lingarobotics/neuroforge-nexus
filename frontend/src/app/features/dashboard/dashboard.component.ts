@@ -21,10 +21,6 @@ export class DashboardComponent {
     return this.authState.getRoles();
   }
 
-  get isRoleMatch(): boolean {
-    return this.authState.isSelectedRoleMatch();
-  }
-
   canAccessAdmin(): boolean {
     return this.userRoles.includes('ADMIN');
   }

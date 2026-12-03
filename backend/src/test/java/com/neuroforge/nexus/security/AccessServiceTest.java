@@ -45,7 +45,7 @@ class AccessServiceTest {
         UserAccount account = new UserAccount();
         account.keycloakSubject = "subject-2";
         account.role = AppRole.ADMIN;
-        account.employmentStatus = EmploymentStatus.NOT_EMPLOYED;
+        account.employmentStatus = EmploymentStatus.TERMINATED;
         when(users.findByKeycloakSubject("subject-2")).thenReturn(Optional.of(account));
 
         Jwt token = Jwt.withTokenValue("test-token")

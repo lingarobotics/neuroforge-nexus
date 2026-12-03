@@ -2,7 +2,7 @@ import { ComponentFixture, TestBed } from '@angular/core/testing';
 import { of, throwError } from 'rxjs';
 import { AuthStateService } from '../../../core/auth/auth-state.service';
 import { ApiClientService } from '../../../core/services/api-client.service';
-import { EmployeeDto } from '../../../shared/models/auth.model';
+import { EmployeeDto, ResignationRequestDto } from '../../../shared/models/auth.model';
 import { EmployeeManagementComponent } from './employee-management.component';
 
 describe('EmployeeManagementComponent', () => {
@@ -17,6 +17,7 @@ describe('EmployeeManagementComponent', () => {
     email: 'new@example.com',
     role: 'DEVELOPER',
     employmentStatus: 'ACTIVE',
+    credentialStatus: 'PENDING_APPROVAL',
     createdAt: '2026-11-27T00:00:00',
     updatedAt: '2026-11-27T00:00:00'
   };
@@ -57,13 +58,15 @@ describe('EmployeeManagementComponent', () => {
     component.name = ' New Developer ';
     component.email = ' new@example.com ';
     component.role = 'DEVELOPER';
+    component.emailOwnershipVerified = true;
 
     component.provisionEmployee();
 
     expect(api.post).toHaveBeenCalledWith('/employees', {
       name: 'New Developer',
       email: 'new@example.com',
-      role: 'DEVELOPER'
+      role: 'DEVELOPER',
+      emailOwnershipVerified: true
     });
     expect(component.employees).toEqual([employee]);
     expect(component.successMessage).toContain('provisioned');
@@ -75,10 +78,89 @@ describe('EmployeeManagementComponent', () => {
     })));
     component.name = 'New Developer';
     component.email = 'new@example.com';
+    component.emailOwnershipVerified = true;
 
     component.provisionEmployee();
 
     expect(component.errorMessage).toBe('An identity with this email already exists in Keycloak');
     expect(component.isLoading).toBeFalse();
+  });
+
+  it('does not provision an employee before the admin confirms email ownership', () => {
+    component.name = 'New Developer';
+    component.email = 'new@example.com';
+
+    component.provisionEmployee();
+
+    expect(api.post).not.toHaveBeenCalledWith('/employees', jasmine.anything());
+    expect(component.errorMessage).toContain('Verify email ownership');
+  });
+
+  it('sends an internal reason when an administrator denies a resignation request', () => {
+    const request: ResignationRequestDto = {
+      id: 21,
+      employeeUserId: 'DEVELOPER-00002',
+      employeeName: 'Asha',
+      reason: 'Moving on',
+      status: 'PENDING',
+      requestedAt: '2026-12-01T10:00:00'
+    };
+    api.post.and.returnValue(of({
+      success: true,
+      message: 'Denied',
+      data: { ...request, status: 'REJECTED' },
+      timestamp: '',
+      requestId: ''
+    }));
+    component.pendingResignations.push(request);
+    component.openRejectResignation(request);
+    component.rejectionReason = 'Internal staffing review';
+
+    component.rejectResignation();
+
+    expect(api.post).toHaveBeenCalledWith(
+      '/employees/DEVELOPER-00002/resignation-requests/21/reject',
+      { reason: 'Internal staffing review' }
+    );
+    expect(component.pendingResignations).toEqual([]);
+    expect(component.successMessage).toContain('three-month cooldown');
+  });
+
+  it('starts a separate administrator transfer without provisioning an employee', () => {
+    api.post.and.returnValue(of({
+      success: true,
+      message: 'Invitation queued',
+      data: {
+        recipientEmail: 'new-admin@example.com',
+        status: 'PENDING',
+        expiresAt: '2026-12-03T10:00:00'
+      },
+      timestamp: '',
+      requestId: ''
+    }));
+    component.openTransferAdmin();
+    component.transferEmail = 'new-admin@example.com';
+
+    component.requestAdminTransfer();
+
+    expect(api.post).toHaveBeenCalledWith('/admin/transfers', { email: 'new-admin@example.com' });
+    expect(component.successMessage).toContain('remains unchanged');
+    expect(component.transferDialogOpen).toBeFalse();
+  });
+
+  it('renders the transfer admin modal in the DOM when Transfer Admin Access is clicked', () => {
+    const fixture = TestBed.createComponent(EmployeeManagementComponent);
+    fixture.detectChanges();
+
+    const transferButton = Array.from(
+      fixture.nativeElement.querySelectorAll('button') as NodeListOf<HTMLButtonElement>
+    ).find((button) => button.textContent?.trim() === 'Transfer Admin Access');
+
+    expect(transferButton).toBeTruthy();
+    transferButton?.click();
+    fixture.detectChanges();
+
+    expect(fixture.nativeElement.querySelector('#transfer-admin-title')?.textContent?.trim())
+      .toBe('Transfer Admin Access');
   });
 });

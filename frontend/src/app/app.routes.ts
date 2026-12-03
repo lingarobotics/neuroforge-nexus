@@ -6,10 +6,12 @@ import { AppRole } from './shared/models/role.model';
 export const routes: Routes = [
   { path: '', redirectTo: '/dashboard', pathMatch: 'full' },
   { path: 'login', loadComponent: () => import('./features/authentication/login/login.component').then(m => m.LoginComponent) },
+  { path: 'forgot-password', loadComponent: () => import('./features/authentication/forgot-password/forgot-password.component').then(m => m.ForgotPasswordComponent) },
   { path: 'register-admin', loadComponent: () => import('./features/registration/admin-registration/admin-registration.component').then(m => m.AdminRegistrationComponent) },
   { path: 'unauthorized', loadComponent: () => import('./features/authentication/unauthorized/unauthorized.component').then(m => m.UnauthorizedComponent) },
   { path: 'dashboard', loadComponent: () => import('./features/dashboard/dashboard.component').then(m => m.DashboardComponent), canActivate: [authGuard] },
   { path: 'profile', loadComponent: () => import('./features/profile/profile.component').then(m => m.ProfileComponent), canActivate: [authGuard] },
+  { path: 'resignation-request', loadComponent: () => import('./features/employee/resignation-request/resignation-request.component').then(m => m.ResignationRequestComponent), canActivate: [authGuard] },
   {
     path: 'admin/employees',
     loadComponent: () => import('./features/admin/employee-management/employee-management.component').then(m => m.EmployeeManagementComponent),

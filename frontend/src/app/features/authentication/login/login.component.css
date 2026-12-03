@@ -1,11 +1,69 @@
-/* Login component styles - global styles in styles.css handle most layout */
+.login-container {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 100vh;
+  background: linear-gradient(135deg, #f8fafc 0%, #e2e8f0 100%);
+}
+
+.login-card {
+  width: 100%;
+  max-width: 420px;
+  margin: 1rem;
+  padding: 2.5rem;
+  background: #fff;
+  border: 0;
+  border-radius: 10px;
+  box-shadow: 0 10px 25px rgba(0, 0, 0, 0.05);
+}
+
+.login-logo {
+  border: 0;
+  border-radius: 10px;
+  background: linear-gradient(135deg, #6366f1, #4f46e5);
+}
+
 .login-form {
   display: flex;
   flex-direction: column;
   gap: 1rem;
 }
 
+.login-form .form-control {
+  border: 1px solid #d1d5db;
+  border-radius: 6px;
+}
+
+.login-form .form-control:focus {
+  outline: none;
+  border-color: #6366f1;
+  box-shadow: 0 0 0 3px rgba(99, 102, 241, 0.15);
+}
+
+.login-form .btn {
+  width: 100%;
+  border: 0;
+  border-radius: 6px;
+}
+
+.login-form .btn-primary {
+  background: linear-gradient(135deg, #6366f1, #4f46e5);
+  box-shadow: none;
+}
+
+.login-form .btn-primary:hover {
+  background: linear-gradient(135deg, #4f46e5, #4338ca);
+  transform: translateY(-1px);
+  box-shadow: none;
+}
+
 .login-footer {
   border-top: 1px solid #e5e7eb;
   padding-top: 1rem;
+}
+
+@media (max-width: 640px) {
+  .login-card {
+    padding: 1.5rem;
+  }
 }

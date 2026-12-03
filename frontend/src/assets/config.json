@@ -1,6 +1,6 @@
 {
   "keycloak": {
-    "url": "http://localhost:8082",
+    "url": "http://localhost:4200/auth",
     "realm": "neuroforge-nexus",
     "clientId": "neuroforge-client"
   },

@@ -34,10 +34,6 @@ export class AuthStateService {
     return this.sessionSubject.value?.roles ?? [];
   }
 
-  isSelectedRoleMatch(): boolean {
-    return this.sessionSubject.value?.selectedRoleMatch ?? false;
-  }
-
   setInitializationError(message: string | null): void {
     this.initializationErrorSubject.next(message);
   }

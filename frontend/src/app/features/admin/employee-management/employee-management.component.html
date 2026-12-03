@@ -2,16 +2,56 @@
   <div class="page-header">
     <div>
       <h1 class="page-title">Employee Management</h1>
-      <p class="page-subtitle">Provision employees and manage employment lifecycle.</p>
+      <p class="page-subtitle">Provision employees, approve credential delivery, manage roles, and enforce employment lifecycle.</p>
     </div>
-
   </div>
 
-  @if (errorMessage) { <div class="alert alert-error">{{ errorMessage }}</div> }
-  @if (successMessage) { <div class="alert alert-success">{{ successMessage }}</div> }
+  @if (errorMessage) { <div class="alert alert-error" role="alert">{{ errorMessage }}</div> }
+  @if (successMessage) { <div class="alert alert-success" role="status">{{ successMessage }}</div> }
 
   @if (canProvision()) {
-    <div class="card">
+    <div class="card mb-4">
+      <h2>Transfer Admin Access</h2>
+      <p class="meta-text">
+        Invite a recipient to complete registration. Your administrator access remains active unless and until
+        the recipient successfully completes the transfer.
+      </p>
+      <button class="btn btn-outline" type="button" (click)="openTransferAdmin()">Transfer Admin Access</button>
+    </div>
+  }
+
+  <div class="card mb-4">
+    <h2>Pending resignation requests</h2>
+    @if (pendingResignations.length === 0) {
+      <p class="meta-text">There are no pending requests.</p>
+    } @else {
+      <div class="table-responsive">
+        <table class="table">
+          <thead><tr><th>Employee</th><th>Request date</th><th>Reason</th><th>Action</th></tr></thead>
+          <tbody>
+            @for (request of pendingResignations; track request.id) {
+              <tr>
+                <td>{{ request.employeeName }} ({{ request.employeeUserId }})</td>
+                <td>{{ request.requestedAt | date }}</td>
+                <td>{{ request.reason }}</td>
+                <td>
+                  <div class="action-row">
+                    <button class="btn btn-primary" type="button" [disabled]="isSubmittingAction"
+                      (click)="approveResignation(request)">Approve</button>
+                    <button class="btn btn-danger" type="button" [disabled]="isSubmittingAction"
+                      (click)="openRejectResignation(request)">Deny</button>
+                  </div>
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    }
+  </div>
+
+  @if (canProvision()) {
+    <div class="card mb-4">
       <h2>Provision employee</h2>
       <form (ngSubmit)="provisionEmployee()" class="login-form">
         <div class="form-group">
@@ -19,8 +59,14 @@
           <input id="employeeName" class="form-control" [(ngModel)]="name" name="name" required />
         </div>
         <div class="form-group">
-          <label class="form-label" for="employeeEmail">Email</label>
+          <label class="form-label" for="employeeEmail">Registered Email</label>
           <input id="employeeEmail" type="email" class="form-control" [(ngModel)]="email" name="email" required />
+        </div>
+        <div class="form-group">
+          <label class="checkbox-label">
+            <input type="checkbox" [(ngModel)]="emailOwnershipVerified" name="emailOwnershipVerified" required />
+            I have manually verified that the employee owns this email address.
+          </label>
         </div>
         <div class="form-group">
           <label class="form-label" for="employeeRole">Application role</label>
@@ -30,42 +76,232 @@
             }
           </select>
         </div>
-        <button type="submit" class="btn btn-primary" [disabled]="isLoading">Provision employee</button>
+        <button type="submit" class="btn btn-primary"
+          [disabled]="isLoading || !emailOwnershipVerified">Provision employee</button>
       </form>
     </div>
   }
 
   <div class="card">
+    <div class="table-responsive">
     <table class="table">
       <thead>
         <tr>
           <th>User ID</th>
-          <th>Name</th>
-          <th>Email</th>
+          <th>Employee</th>
           <th>Role</th>
           <th>Employment Status</th>
+          <th>Credentials &amp; Email</th>
+          <th>Actions</th>
         </tr>
       </thead>
       <tbody>
         @for (employee of employees; track employee.userId) {
           <tr>
-            <td>{{ employee.userId }}</td>
-            <td>{{ employee.name }}</td>
-            <td>{{ employee.email }}</td>
-            <td>{{ employee.role }}</td>
+            <td><strong>{{ employee.userId }}</strong></td>
             <td>
-              {{ employee.employmentStatus }}
-              @if (nextStatus(employee.employmentStatus); as next) {
-                <button class="btn btn-outline" type="button" (click)="changeStatus(employee)">
-                  Move to {{ next }}
-                </button>
+              <div>{{ employee.name }}</div>
+              <div class="meta-text">{{ employee.email }}</div>
+            </td>
+            <td>
+              <span class="badge badge-primary">{{ employee.role }}</span>
+            </td>
+            <td>
+              <span
+                class="badge"
+                [class.badge-success]="employee.employmentStatus === 'ACTIVE'"
+                [class.badge-warning]="employee.employmentStatus === 'IN_NOTICE_PERIOD'"
+                [class.badge-danger]="employee.employmentStatus === 'TERMINATED'"
+              >
+                {{ employee.employmentStatus }}
+              </span>
+              @if (employee.expectedLastWorkingDate) {
+                <div class="meta-text">LWD: {{ employee.expectedLastWorkingDate }}</div>
               }
+              @if (employee.terminationEffectiveDate) {
+                <div class="meta-text">Effective: {{ employee.terminationEffectiveDate }}</div>
+              }
+              @if (employee.keycloakDeactivationStatus) {
+                <div class="meta-text">Keycloak: {{ employee.keycloakDeactivationStatus }}</div>
+              }
+            </td>
+            <td>
+              <span
+                class="badge"
+                [class.badge-success]="employee.credentialStatus === 'ACTIVE' || employee.credentialStatus === 'DELIVERED'"
+                [class.badge-warning]="employee.credentialStatus === 'PENDING_APPROVAL'"
+                [class.badge-danger]="employee.credentialStatus === 'FAILED'"
+              >
+                {{ employee.credentialStatus }}
+              </span>
+              @if (employee.lastEmailDeliveryStatus) {
+                <div class="meta-text">Email: {{ employee.lastEmailDeliveryStatus }}</div>
+              }
+              @if (employee.lastEmailFailureReason) {
+                <div class="meta-text error-text">{{ employee.lastEmailFailureReason }}</div>
+              }
+            </td>
+            <td>
+              <div class="action-row">
+                @if (canSendCredentials(employee)) {
+                  <button class="btn btn-primary btn-sm" type="button" (click)="openSendCredentials(employee)">
+                    Send Password Setup
+                  </button>
+                }
+                @if (canReissueCredentials(employee)) {
+                  <button class="btn btn-outline btn-sm" type="button" (click)="openReissueCredentials(employee)">
+                    Resend Setup Link
+                  </button>
+                }
+                @if (canRetryCredentials(employee)) {
+                  <button class="btn btn-outline btn-sm" type="button" [disabled]="isSubmittingAction" (click)="retryCredentialDelivery(employee)">
+                    Retry Setup Email
+                  </button>
+                }
+                @if (employee.employmentStatus !== 'TERMINATED' && employee.userId !== currentUserId) {
+                  <button class="btn btn-outline btn-sm" type="button" (click)="openChangeRole(employee)">
+                    Change Role
+                  </button>
+                }
+                @if (employee.employmentStatus !== 'TERMINATED' && employee.userId !== currentUserId) {
+                  <button class="btn btn-danger btn-sm" type="button" (click)="openTerminate(employee)">
+                    Terminate
+                  </button>
+                }
+                @if (canRetryDeactivation(employee)) {
+                  <button class="btn btn-outline btn-sm" type="button" (click)="retryKeycloakDeactivation(employee)">
+                    Retry Deactivation
+                  </button>
+                }
+              </div>
             </td>
           </tr>
         } @empty {
-          <tr><td colspan="5">{{ isLoading ? 'Loading employees...' : 'No employees found.' }}</td></tr>
+          <tr><td colspan="6">{{ isLoading ? 'Loading employees...' : 'No employees found.' }}</td></tr>
         }
       </tbody>
     </table>
+    </div>
   </div>
 </div>
+
+@if (selectedEmployee && activeAction) {
+  <div class="modal-backdrop" role="dialog" aria-modal="true">
+    <div class="modal-card card">
+      @if (activeAction === 'SEND_CREDENTIALS' || activeAction === 'REISSUE_CREDENTIALS') {
+        <h2>{{ activeAction === 'REISSUE_CREDENTIALS' ? 'Resend Password Setup Link' : 'Send Password Setup Link' }}</h2>
+        <p class="meta-text">
+          Keycloak will email a secure password setup link to the registered address below. Passwords are entered on Keycloak and are never sent to NeuroForge.
+        </p>
+        <div class="review-box">
+          <div><strong>Employee Name:</strong> {{ selectedEmployee.name }}</div>
+          <div><strong>User ID:</strong> {{ selectedEmployee.userId }}</div>
+          <div><strong>Registered Email:</strong> {{ selectedEmployee.email }}</div>
+          <div><strong>Assigned Role:</strong> {{ selectedEmployee.role }}</div>
+          <div><strong>Account Status:</strong> {{ selectedEmployee.employmentStatus }} / {{ selectedEmployee.credentialStatus }}</div>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-outline" type="button" [disabled]="isSubmittingAction" (click)="closeModal()">Cancel</button>
+          <button class="btn btn-primary" type="button" [disabled]="isSubmittingAction" (click)="confirmSendCredentials()">
+            {{ isSubmittingAction ? 'Sending...' : 'Send Setup Link' }}
+          </button>
+        </div>
+      }
+
+      @if (activeAction === 'CHANGE_ROLE') {
+        <h2>Change Employee Role</h2>
+        <p class="meta-text">Updating role for <strong>{{ selectedEmployee.name }}</strong> ({{ selectedEmployee.userId }}). Current role: {{ selectedEmployee.role }}</p>
+        <div class="form-group">
+          <label class="form-label" for="newRoleSelect">New Application Role</label>
+          <select id="newRoleSelect" class="form-control" [(ngModel)]="newRole" name="newRole">
+            @if (selectedEmployee.role === 'ADMIN') {
+              <option [ngValue]="selectedEmployee.role" disabled>{{ selectedEmployee.role }} (current)</option>
+            }
+            @for (option of roleOptions; track option.value) {
+              <option [ngValue]="option.value">{{ option.label }}</option>
+            }
+          </select>
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="roleChangeReason">Reason</label>
+          <textarea id="roleChangeReason" class="form-control" [(ngModel)]="roleChangeReason" name="roleChangeReason" required></textarea>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-outline" type="button" [disabled]="isSubmittingAction" (click)="closeModal()">Cancel</button>
+          <button class="btn btn-primary" type="button" [disabled]="isSubmittingAction" (click)="confirmChangeRole()">
+            {{ isSubmittingAction ? 'Updating...' : 'Update Role' }}
+          </button>
+        </div>
+      }
+
+      @if (activeAction === 'TERMINATE') {
+        <h2>Terminate Employee</h2>
+        <div class="alert alert-error">
+          Immediate termination sets employment status to <strong>TERMINATED</strong>, ends active project memberships,
+          disables the Keycloak account, and revokes all active Keycloak sessions. Historical records are preserved.
+        </div>
+        <p><strong>Employee:</strong> {{ selectedEmployee.name }} ({{ selectedEmployee.userId }})</p>
+        <div class="form-group">
+          <label class="form-label" for="terminationEffectiveDate">Effective Date</label>
+          <input id="terminationEffectiveDate" type="date" class="form-control" [(ngModel)]="terminationEffectiveDate" name="terminationEffectiveDate" />
+        </div>
+        <div class="form-group">
+          <label class="form-label" for="terminationReason">Termination Reason</label>
+          <textarea id="terminationReason" class="form-control" [(ngModel)]="terminationReason" name="terminationReason" required></textarea>
+        </div>
+        <div class="form-group">
+          <label class="checkbox-label">
+            <input type="checkbox" [(ngModel)]="terminationConfirmed" name="terminationConfirmed" />
+            I confirm immediate termination of {{ selectedEmployee.name }} ({{ selectedEmployee.userId }}).
+          </label>
+        </div>
+        <div class="modal-actions">
+          <button class="btn btn-outline" type="button" [disabled]="isSubmittingAction" (click)="closeModal()">Cancel</button>
+          <button class="btn btn-danger" type="button" [disabled]="isSubmittingAction || !terminationConfirmed" (click)="confirmTerminate()">
+            {{ isSubmittingAction ? 'Terminating...' : 'Confirm Termination' }}
+          </button>
+        </div>
+      }
+    </div>
+  </div>
+}
+
+@if (rejectionRequest) {
+  <div class="modal-backdrop" role="presentation">
+    <section class="modal-card card" role="dialog" aria-modal="true" aria-labelledby="deny-resignation-title">
+      <h2 id="deny-resignation-title">Deny Resignation Request</h2>
+      <p>The rejection reason is internal and will not be sent to the employee.</p>
+      <div class="form-group">
+        <label class="form-label" for="resignationRejectionReason">Internal rejection reason</label>
+        <textarea id="resignationRejectionReason" class="form-control" [(ngModel)]="rejectionReason"
+          name="resignationRejectionReason" maxlength="2000" required></textarea>
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-outline" type="button" [disabled]="isSubmittingAction"
+          (click)="closeRejectResignation()">Cancel</button>
+        <button class="btn btn-danger" type="button" [disabled]="isSubmittingAction || !rejectionReason.trim()"
+          (click)="rejectResignation()">{{ isSubmittingAction ? 'Denying...' : 'Deny request' }}</button>
+      </div>
+    </section>
+  </div>
+}
+
+@if (transferDialogOpen) {
+  <div class="modal-backdrop" role="presentation">
+    <section class="modal-card card" role="dialog" aria-modal="true" aria-labelledby="transfer-admin-title">
+      <h2 id="transfer-admin-title">Transfer Admin Access</h2>
+      <p>We will email a secure registration invitation. You remain the administrator until completion.</p>
+      <div class="form-group">
+        <label class="form-label" for="transferAdminEmail">Recipient email</label>
+        <input id="transferAdminEmail" type="email" class="form-control" [(ngModel)]="transferEmail"
+          name="transferAdminEmail" autocomplete="email" required />
+      </div>
+      <div class="modal-actions">
+        <button class="btn btn-outline" type="button" [disabled]="isSubmittingAction"
+          (click)="closeTransferAdmin()">Cancel</button>
+        <button class="btn btn-primary" type="button" [disabled]="isSubmittingAction || !transferEmail.trim()"
+          (click)="requestAdminTransfer()">{{ isSubmittingAction ? 'Sending invitation...' : 'Send invitation' }}</button>
+      </div>
+    </section>
+  </div>
+}

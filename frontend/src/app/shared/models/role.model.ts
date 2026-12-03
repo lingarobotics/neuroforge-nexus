@@ -11,7 +11,7 @@ export type AppRole = (typeof APP_ROLES)[number];
 export const EMPLOYMENT_STATUSES = [
   'ACTIVE',
   'IN_NOTICE_PERIOD',
-  'NOT_EMPLOYED'
+  'TERMINATED'
 ] as const;
 
 export type EmploymentStatus = (typeof EMPLOYMENT_STATUSES)[number];
@@ -29,6 +29,20 @@ export const MEMBERSHIP_STATUSES = [
 ] as const;
 
 export type MembershipStatus = (typeof MEMBERSHIP_STATUSES)[number];
+
+export type CredentialStatus = 'PENDING_APPROVAL' | 'DELIVERED' | 'FAILED' | 'ACTIVE';
+
+export type EmailDeliveryStatus = 'PENDING' | 'PROCESSING' | 'ACCEPTED' | 'DELIVERED' | 'BOUNCED' | 'FAILED';
+
+export type EmailType =
+  | 'CREDENTIAL_DELIVERY'
+  | 'CREDENTIAL_REISSUE'
+  | 'PASSWORD_RESET'
+  | 'EMPLOYMENT_NOTICE_NOTIFICATION'
+  | 'EMPLOYMENT_TERMINATION_NOTIFICATION'
+  | 'ROLE_CHANGE_NOTIFICATION'
+  | 'ADMIN_TRANSFER_INVITATION'
+  | 'ADMIN_ACCESS_TRANSFERRED';
 
 export interface RoleOption {
   value: AppRole;

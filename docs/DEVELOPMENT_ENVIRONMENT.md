@@ -1,347 +1,329 @@
-# Development Environment and Local Infrastructure
+# Development Environment
 
-**Project:** NeuroForge Nexus  
-**Milestone:** 01  
-**Document Type:** Infrastructure and Development Environment Record  
-**Environment:** Local Development  
-**Database:** PostgreSQL 16  
-**Identity Provider:** Keycloak 26
+## 1. Purpose
 
----
+This document describes the local development environment for NeuroForge Nexus, including its infrastructure, application services, configuration sources, startup order, and data persistence.
 
-## 1. Infrastructure Overview
+It is intended to help a developer reproduce the local environment without exposing private credentials or changing an existing working setup.
 
-NeuroForge Nexus uses a deliberately simple local infrastructure for Milestone One.
+## 2. Local environment overview
 
-The environment consists of:
+NeuroForge Nexus uses Docker Compose for its infrastructure dependencies. The Spring Boot backend and Angular frontend run directly on the development machine.
 
-- One PostgreSQL 16 instance.
-- One Keycloak 26 instance.
-- One Spring Boot backend running on the host.
-- One Angular frontend running on the host.
+| Component | Technology | Local access |
+|---|---|---|
+| Frontend | Angular 20 | `http://localhost:4200` |
+| Backend | Spring Boot | `http://localhost:8081` |
+| API base path | REST API | `http://localhost:8081/api/v1` |
+| Identity provider | Keycloak 26.0.7 | Browser-facing URL: `http://localhost:4200/auth` |
+| PostgreSQL | PostgreSQL 16 | Host port `5433` |
 
-Docker Compose manages the database and identity-provider infrastructure, while the application services run directly on the development machine.
+The local environment consists of:
 
-There are no additional microservices, distributed databases, message brokers or orchestration platforms in this milestone.
+- One PostgreSQL database container.
+- One Keycloak container.
+- One one-shot Keycloak bootstrap container.
+- One Spring Boot backend process running on the host.
+- One Angular development server running on the host.
 
-The objective is to maintain a predictable development environment without introducing infrastructure complexity that the current application does not require.
+The backend and frontend are not started as Docker Compose services in this setup.
 
-## 2. Local Infrastructure Architecture
-
-The local environment is organized as follows:
-
-```text
-                  Developer Machine
-                         |
-             +-----------+-----------+
-             |                       |
-         Angular                 Spring Boot
-        Port 4200                Port 8081
-             |                       |
-             |                       |
-             +-----------+-----------+
-                         |
-                  PostgreSQL 16
-                   Port 5433
-                         |
-              +----------+----------+
-              |                     |
-        neuroforge               keycloak
-        schema                  schema
-              |                     |
-       Application Data       Keycloak Data
-                                    |
-                                 Keycloak
-                                 Port 8082
-```
-
-The application backend communicates with PostgreSQL through the host connection, while Keycloak runs as a container and communicates with the database through Docker's internal service networking.
-
-## 3. Infrastructure Components
-
-| Component | Host Port | Execution | Responsibility |
-|---|---:|---|---|
-| PostgreSQL 16 | 5433 | Docker | Application and identity persistence |
-| Keycloak 26 | 8082 | Docker | Identity and authentication |
-| Spring Boot | 8081 | Host | REST APIs and business logic |
-| Angular | 4200 | Host | Application interface |
+## 3. Infrastructure architecture
 
 ### 3.1 PostgreSQL
 
-PostgreSQL 16 provides the persistence layer for NeuroForge Nexus.
+Docker Compose runs PostgreSQL using `postgres:16-alpine`.
 
-A single PostgreSQL server hosts two separate schemas:
+| Setting | Configuration |
+|---|---|
+| Container name | `nexus-postgres` |
+| Container port | `5432` |
+| Default host port | `5433` |
+| Database | `neuroforge` |
+| Persistent volume | `nexus-postgres-data` |
+| Network | `nexus-network` |
 
-- `neuroforge`: Application data.
-- `keycloak`: Identity-provider data.
+The database is shared by the application and Keycloak, with separate schemas:
 
-The application schema stores:
+- `neuroforge`: application data.
+- `keycloak`: Keycloak identity-provider data.
 
-- Application users.
-- Application roles.
-- Employment status.
-- Project membership.
-- Audit records.
-- Identity deactivation outbox records.
+The Keycloak schema initialization script is mounted from `keycloak/init-keycloak-schema.sql`.
 
-The Keycloak schema is used by Keycloak for its own persistence.
+The host-run Spring Boot backend connects through the published PostgreSQL host port. Keycloak connects to PostgreSQL through the Compose service hostname and internal container port.
+
+For the current single-database topology, the PostgreSQL password used by the backend and the Keycloak database connection must be consistent. The Compose configuration exposes these as `POSTGRES_PASSWORD` and `KC_DB_PASSWORD`; configure them with the same database password.
 
 ### 3.2 Keycloak
 
-Keycloak 26 runs as a Docker container and is exposed through:
+Docker Compose builds and runs the custom Keycloak image:
 
-`http://localhost:8082`
+- Base Keycloak version: `26.0.7`.
+- Custom image: `neuroforge-keycloak:26.0.7-brevo`.
+- Dockerfile: `keycloak/email-sender-brevo/Dockerfile`.
+- Custom email provider source: `keycloak/email-sender-brevo/`.
 
-The configured realm is `neuroforge-nexus`.
+Keycloak is configured with:
 
-The realm configuration, including the public Angular client and confidential backend client, is imported through the Docker Compose initialization process.
+- Realm: `neuroforge-nexus`.
+- Frontend public client: `neuroforge-client`.
+- HTTP container port: `8080`.
+- Relative path: `/auth`.
+- Browser-facing hostname: `http://localhost:4200/auth`.
+- PostgreSQL schema: `keycloak`.
 
-The backend client secret and required service-account permissions are supplied through environment configuration during bootstrap.
+The realm configuration is mounted from `keycloak/realm-config.json` and imported when Keycloak starts with `--import-realm`.
 
-See [Keycloak Configuration](keycloak-configuration.md) for the complete identity and authentication design.
+The import option provides startup-time realm import behavior. It should not be interpreted as continuous synchronization of every existing realm setting with the JSON file.
 
-### 3.3 Spring Boot Backend
+### 3.3 Keycloak bootstrap container
 
-The Spring Boot application runs directly on the development machine.
+The `keycloak-bootstrap` Compose service is a separate, one-shot container. It waits for Keycloak's health check and then runs `keycloak/bootstrap.sh`.
 
-Its local endpoint is:
+Its responsibilities are distinct from the Spring Boot initial-administrator bootstrap. The script configures Keycloak-side clients and related integration settings, including the backend and notice-scheduler client credentials.
 
-`http://localhost:8081`
+The container is configured to run once and does not represent a continuously running application service.
 
-The backend connects to PostgreSQL using the host address `localhost` and the configured database port.
+### 3.4 Application services
 
-The startup script:
+The Spring Boot backend runs on the host, normally at `http://localhost:8081`.
 
-`scripts/start-backend.ps1`
+The Angular development server runs on the host, normally at `http://localhost:4200`.
 
-loads environment variables from the root `.env` file before invoking Maven.
-
-Flyway manages database schema migrations during application startup.
-
-### 3.4 Angular Frontend
-
-The Angular application runs directly on the development machine.
-
-Its local endpoint is:
-
-`http://localhost:4200`
-
-The frontend uses:
+The frontend obtains its runtime URLs and Keycloak client configuration from:
 
 `frontend/src/assets/config.json`
 
-for its runtime application configuration.
+The Angular development proxy is configured in:
 
-This separates the frontend's API and identity-provider endpoint configuration from its application source code.
+`frontend/src/proxy.conf.json`
 
-## 4. Port Allocation
+## 4. Keycloak URL and authentication routing
 
-PostgreSQL uses host port `5433` instead of the conventional `5432`.
+The browser-facing Keycloak base URL is:
 
-This decision was made because the development environment already has a PostgreSQL listener using port `5432`.
+`http://localhost:4200/auth`
 
-Rather than stopping or modifying the existing PostgreSQL installation, the Docker database is exposed through port `5433`.
+The frontend uses this URL from `config.json`. The Angular development server proxies requests under `/auth` to the Keycloak container at `http://localhost:8082`, preserving the `/auth` path.
 
-The resulting connection arrangement is:
+The relevant local URLs are:
 
-| Connection | Host | Port |
-|---|---|---:|
-| PostgreSQL from Spring Boot | `localhost` | 5433 |
-| PostgreSQL from Docker services | PostgreSQL service DNS | 5432 |
-| Keycloak from browser | `localhost` | 8082 |
-| Spring Boot API | `localhost` | 8081 |
-| Angular application | `localhost` | 4200 |
+| Purpose | URL |
+|---|---|
+| Browser-facing Keycloak base | `http://localhost:4200/auth` |
+| Internal Docker Keycloak base | `http://keycloak:8080/auth` |
+| Host-published Keycloak base | `http://localhost:8082/auth` |
+| Backend JWT issuer default | `http://localhost:4200/auth/realms/neuroforge-nexus` |
+| Backend direct JWKS default | `http://localhost:8082/auth/realms/neuroforge-nexus/protocol/openid-connect/certs` |
 
-### Alternative port configuration
+The host-run backend uses the host-published Keycloak URL for direct JWKS retrieval. It must not use the Docker-only service hostname `keycloak` because the backend runs outside the Compose network.
 
-If host port `5432` becomes available, the PostgreSQL host mapping can be changed through:
+The issuer and JWKS values are independently configurable through `KEYCLOAK_ISSUER_URI` and `KEYCLOAK_JWKS_URI`. The issuer configured in the backend must match the `iss` claim in access tokens. The JWKS URL must resolve to the signing keys for that issuer.
 
-`POSTGRES_PORT=5432`
+These URLs describe the intended local configuration. The actual discovery document, token issuer claim, and endpoint responses require a running Keycloak instance to verify.
 
-The corresponding `SPRING_DATASOURCE_URL` in `.env` must also be updated to use port `5432`.
+### 4.1 Frontend authentication configuration
 
-The internal Docker service port remains `5432`; changing the host mapping does not require changing Docker-internal service communication.
+The checked-in `frontend/src/assets/config.json` provides:
 
-## 5. Database Isolation Strategy
+- Keycloak base URL.
+- Realm name.
+- Public client ID.
+- Backend API base URL.
 
-Although the application and Keycloak share one PostgreSQL server, they do not share the same database schema.
+The frontend uses the public Keycloak client with Authorization Code Flow and PKCE. The client is not configured to use a frontend client secret.
 
-The separation is:
+The browser reaches Keycloak through the Angular `/auth` proxy during local development. The proxy forwards the path to the Keycloak host port without removing the `/auth` prefix.
 
-```text
-PostgreSQL 16
-    |
-    +-- neuroforge
-    |      |
-    |      +-- Application tables
-    |      +-- Employee records
-    |      +-- Project records
-    |      +-- Audit records
-    |      +-- Deactivation outbox
-    |
-    +-- keycloak
-           |
-           +-- Keycloak-managed persistence
+### 4.2 Backend token validation
+
+The backend validates JWT access tokens using the configured issuer and JWKS endpoint. It also validates the configured audience.
+
+Application authorization roles are resolved from the application's PostgreSQL data. The frontend must not be treated as the authority for application roles.
+
+## 5. Environment configuration
+
+### 5.1 Local `.env`
+
+The root `.env` supplies local configuration to Docker Compose and the backend startup workflow.
+
+It contains private credentials and environment-specific values. It must remain untracked and must not be committed, copied into documentation, or shared in logs or screenshots.
+
+Do not replace or regenerate a working `.env` merely to match the example template. Preserve existing local credentials and values unless a deliberate configuration change is required.
+
+### 5.2 `.env.example`
+
+The root `.env.example` is the safe reference template for the variables consumed by the repository's local startup and application configuration.
+
+It is not a copy of a developer's actual `.env`. Placeholder values must be replaced with locally configured values before starting services that require them.
+
+The template is organized around the following groups:
+
+- PostgreSQL connection and host-port settings.
+- Keycloak container and bootstrap credentials.
+- Backend ports and authentication configuration.
+- Initial-administrator bootstrap settings.
+- Deactivation, notice-period, and email-outbox policies.
+- Brevo email integration.
+- Admin-transfer invitation encryption.
+
+For the current Compose topology:
+
+- `POSTGRES_PASSWORD` is used by the PostgreSQL container and the backend datasource.
+- `KC_DB_PASSWORD` is used by Keycloak's PostgreSQL connection and must match the same database password.
+- `KEYCLOAK_ADMIN_PASSWORD` is required for Keycloak's bootstrap administrator.
+- `KEYCLOAK_ADMIN_CLIENT_SECRET` must match the configured confidential backend client.
+- `NOTICE_TIMER_CLIENT_SECRET` must match the configured notice-scheduler client.
+
+The backend's deactivation polling interval is configured in milliseconds through `DEACTIVATION_POLL_INTERVAL_MS`.
+
+`ADMIN_TRANSFER_ENCRYPTION_KEY` must contain valid base64-encoded 32-byte key material before admin-transfer invitation encryption can operate. A placeholder in `.env.example` is not usable key material. Generate and keep the actual key privately; do not commit it.
+
+Brevo settings are needed when the corresponding email delivery or webhook functionality is used. A successful application startup does not by itself prove that email delivery is configured.
+
+### 5.3 Configuration sources that are not root `.env` settings
+
+Not every setting belongs in the root `.env.example`.
+
+- Angular browser runtime configuration is supplied by `frontend/src/assets/config.json`.
+- Angular development proxy behavior is supplied by `frontend/src/proxy.conf.json`.
+- Keycloak container settings such as its relative path, hostname, database type, and proxy-header behavior are fixed directly in `docker-compose.yml` in the current setup.
+- Azure Function settings are configured as Azure Function App settings and through the Bicep deployment. They are not local Spring Boot or Docker Compose settings.
+
+Changing a root `.env` value does not automatically rewrite the Angular static runtime JSON or the Azure Function App configuration.
+
+## 6. Startup order
+
+Start the local environment in dependency order.
+
+### Step 1: Start infrastructure
+
+From the repository root, start the Compose services:
+
+```powershell
+docker compose up -d --build
 ```
 
-### Why separate schemas?
+This starts PostgreSQL and Keycloak, and runs the Keycloak bootstrap service after Keycloak becomes healthy.
 
-The application and identity provider have different data responsibilities.
+Check service status:
 
-Using separate schemas provides logical isolation without introducing another PostgreSQL instance.
+```powershell
+docker compose ps
+```
 
-The dedicated `neuroforge` schema also avoids adopting or modifying pre-existing tables in PostgreSQL's `public` schema.
+Wait for PostgreSQL and Keycloak health checks to pass before starting the backend.
 
-This approach provides a balance between infrastructure simplicity and data organization.
+### Step 2: Start the backend
 
-**Trade-off:** Both systems share the same PostgreSQL server and its underlying infrastructure. Schema separation provides logical organization, not complete server-level isolation.
+Use the repository's backend startup script:
 
-## 6. Environment Configuration
+```powershell
+.\scripts\start-backend.ps1
+```
 
-The project uses a root-level `.env` file for local environment configuration.
+The script loads the root `.env` before starting Maven and supports the configured initial-administrator bootstrap mode.
 
-The committed `.env.example` provides the expected configuration structure.
+The backend uses the host PostgreSQL and Keycloak endpoints, not Compose-only DNS names.
 
-The actual `.env` file contains local values and credentials and must not be committed to Git.
+### Step 3: Start the frontend
 
-### Configuration responsibilities
+In a separate PowerShell terminal:
 
-| Configuration | Consumer |
-|---|---|
-| PostgreSQL credentials and port | Docker Compose |
-| Keycloak administrator credentials | Docker Compose bootstrap |
-| Backend confidential client secret | Keycloak bootstrap and Spring Boot |
-| Initial administrator email | Spring Boot |
-| Database connection URL | Spring Boot |
+```powershell
+cd frontend
+npm install
+npm start
+```
 
-### How configuration is loaded
+The Angular development server uses port `4200` and the configured development proxy.
 
-**Docker Compose**
+If dependencies are already installed, `npm install` is not normally needed on every start.
 
-Docker Compose reads the root `.env` file for variable interpolation in `docker-compose.yml`.
+## 7. Persistence and safe shutdown
 
-The resolved values are passed to the appropriate containers through their environment configuration.
-
-**Spring Boot**
-
-The backend startup script explicitly reads `.env` and loads its values into the PowerShell process environment before launching Maven.
-
-The Spring Boot application receives these values through its environment-based configuration.
-
-**Angular**
-
-The Angular frontend uses its dedicated runtime configuration file at `frontend/src/assets/config.json`.
-
-The frontend does not automatically inherit the root `.env` file.
-
-This separation ensures that browser configuration and server-side secrets are handled differently.
-
-## 7. Container Networking
-
-Docker Compose provides an internal network for the infrastructure containers.
-
-Services running inside Docker communicate through their configured service names rather than using `localhost`.
-
-For example:
-
-- Keycloak connects to PostgreSQL using the PostgreSQL service DNS name.
-- Spring Boot connects to PostgreSQL using `localhost` because the backend runs directly on the host.
-
-This distinction is important.
-
-Inside a container, `localhost` refers to that particular container. It does not refer to another container or the developer's host machine.
-
-The host-run backend therefore uses the published PostgreSQL host port, while Keycloak uses Docker's internal database connection.
-
-## 8. Data Persistence
-
-PostgreSQL data is persisted through the Docker volume:
+PostgreSQL data is persisted in the named Docker volume:
 
 `nexus-postgres-data`
 
-This volume preserves database contents across ordinary container restarts and recreation.
+Stopping containers does not delete this volume.
 
-The following commands have different effects:
+Common commands:
 
-| Command | Effect |
+Stop running Compose services:
+
+```powershell
+docker compose stop
+```
+
+Stop and remove Compose containers and network while preserving named volumes:
+
+```powershell
+docker compose down
+```
+
+Remove Compose containers, network, and named volumes:
+
+```powershell
+docker compose down -v
+```
+
+**Warning:** `docker compose down -v` deletes the PostgreSQL volume and its persisted database data. Do not use it as a routine troubleshooting or restart command.
+
+The Keycloak realm and application records are stored in PostgreSQL. Removing the database volume can therefore remove both application and identity-provider data.
+
+## 8. Local configuration versus deployment
+
+This document describes the local development topology. It does not define a production deployment.
+
+Production deployment requires environment-specific decisions for:
+
+- Public HTTPS hostnames and trusted proxy configuration.
+- Database hosting, credentials, backups, and network access.
+- Keycloak hostname and issuer configuration.
+- Secret storage and rotation.
+- Email provider credentials and sender-domain configuration.
+- Backend and frontend hosting.
+- Azure Function App settings, managed identity, and Key Vault references.
+
+Do not copy local `localhost` URLs into a deployed environment.
+
+The notice-termination timer is deployed separately as an Azure Function. Its application settings include the Keycloak base URL, realm, scheduler client ID and secret, backend termination API URL, and timer schedule. The Bicep deployment also configures Azure Functions host/runtime and identity-based storage settings. These Azure settings are managed through the Azure deployment configuration, not the root local `.env.example`.
+
+## 9. Configuration files
+
+| File | Responsibility |
 |---|---|
-| `docker compose stop` | Stops containers without removing them |
-| `docker compose down` | Removes containers and networks while retaining named volumes |
-| `docker compose down -v` | Removes containers, networks and associated named volumes |
+| `docker-compose.yml` | Local PostgreSQL, Keycloak, bootstrap container, ports, volumes, and network |
+| `.env.example` | Safe template for consumed local environment variables |
+| `.env` | Private local environment configuration; do not commit |
+| `keycloak/realm-config.json` | Keycloak realm import configuration |
+| `keycloak/bootstrap.sh` | Keycloak-side client and integration bootstrap |
+| `keycloak/init-keycloak-schema.sql` | Keycloak PostgreSQL schema initialization |
+| `frontend/src/assets/config.json` | Angular runtime API and Keycloak configuration |
+| `frontend/src/proxy.conf.json` | Angular development proxy |
+| `backend/src/main/resources/application.yml` | Spring Boot configuration and environment-variable defaults |
+| `scripts/start-backend.ps1` | Loads local environment and starts backend |
+| `scripts/bootstrap-initial-admin.ps1` | Initial-administrator bootstrap workflow |
+| `infra/azure/notice-termination-timer.bicep` | Azure timer infrastructure and app settings |
 
-**Important:** `docker compose down -v` intentionally removes persisted database data.
+## 10. Verification boundaries
 
-It should not be used as a routine troubleshooting command when application or Keycloak data must be preserved.
+Configuration files describe intended settings; they do not prove that every integration is currently reachable.
 
-## 9. Startup and Validation
+The following require a running environment to verify:
 
-The root `README.md` is the primary entry point for local setup, PowerShell startup commands and validation procedures.
+- PostgreSQL accepts connections with the configured credentials.
+- Keycloak's discovery document advertises the expected issuer and endpoints.
+- Access tokens contain the expected issuer and audience.
+- The backend can retrieve signing keys and validate tokens.
+- Keycloak bootstrap completes successfully against the configured realm.
+- Email delivery and webhook authentication work with the configured provider credentials.
+- Azure timer execution and its connection to the deployed backend work.
 
-The startup sequence is:
-
-1. Prepare the root `.env` file.
-2. Start PostgreSQL and Keycloak through Docker Compose.
-3. Start Spring Boot using `scripts/start-backend.ps1`.
-4. Start Angular using `scripts/start-frontend.ps1`.
-5. Verify the application, backend and authentication endpoints.
-
-The local application endpoints are:
-
-| Component | URL |
-|---|---|
-| Angular | `http://localhost:4200` |
-| Spring Boot | `http://localhost:8081` |
-| Keycloak | `http://localhost:8082` |
-| Keycloak Admin Console | `http://localhost:8082/admin` |
-
-Database migrations are executed through Flyway when Spring Boot starts.
-
-The root README contains the operational commands and validation steps so that this document can remain focused on infrastructure architecture and configuration decisions.
-
-## 10. Infrastructure Decisions and Trade-offs
-
-| Decision | Reason | Trade-off |
-|---|---|---|
-| Single PostgreSQL instance | Reduce local infrastructure complexity | Shared database-server resources |
-| Separate database schemas | Organize application and identity data independently | Logical rather than physical isolation |
-| PostgreSQL host port 5433 | Avoid conflict with existing port 5432 listener | Non-default host port |
-| Keycloak in Docker | Consistent identity-provider environment | Requires Docker infrastructure |
-| Spring Boot on host | Simplify local development and debugging | Backend is not containerized |
-| Angular on host | Simplify frontend development and hot reload | Frontend is not containerized |
-| Runtime Angular configuration | Separate deployment endpoints from source code | Configuration must be maintained separately |
-| Persistent PostgreSQL volume | Preserve local application and identity data | Explicit cleanup is required when resetting the environment |
-
-These decisions are appropriate for the current local development scope. They do not imply that the same execution arrangement must be retained in production.
-
-## 11. Scope and Production Considerations
-
-The current environment is a local development setup.
-
-It is not a production deployment architecture.
-
-The following are outside the current infrastructure scope:
-
-- Production server provisioning.
-- Public domain and DNS configuration.
-- TLS termination and HTTPS.
-- Production-grade secrets management.
-- High availability and database replication.
-- Distributed infrastructure.
-- Production backup and recovery procedures.
-- Centralized production monitoring.
-
-These concerns should be addressed when preparing the production deployment architecture rather than introducing them prematurely into the current development environment.
-
----
+Record runtime verification separately in the milestone verification documentation. Do not mark an integration as runtime-tested solely because its configuration is present.
 
 ## Author
 
-**Ramalingam Jayavelu**  
+Ramalingam Jayavelu  
 Java Virtual Intern, Infosys Springboard
-
-[contact@linga.engineer](mailto:contact@linga.engineer)
-
----
-
-**NeuroForge Nexus**  
-Software Delivery Coordination Platform
