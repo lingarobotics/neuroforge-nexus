@@ -29,12 +29,14 @@ public class DeactivationOutbox {
     @Column(nullable = false)
     public int attempts;
 
+    @Column(name = "event_key", length = 160)
+    public String eventKey;
+
     @Column(name = "max_attempts", nullable = false)
     public int maxAttempts = 5;
 
-    @CreationTimestamp
     @Column(name = "next_attempt_at", nullable = false)
-    public LocalDateTime nextAttemptAt;
+    public LocalDateTime nextAttemptAt = LocalDateTime.now();
 
     @Column(name = "locked_by", length = 255)
     public String lockedBy;

@@ -9,10 +9,10 @@ class EmploymentStatusTest {
     @Test
     void allowsOnlyTheForwardEmploymentLifecycle() {
         assertTrue(EmploymentStatus.ACTIVE.canTransitionTo(EmploymentStatus.IN_NOTICE_PERIOD));
-        assertTrue(EmploymentStatus.IN_NOTICE_PERIOD.canTransitionTo(EmploymentStatus.NOT_EMPLOYED));
-        assertFalse(EmploymentStatus.ACTIVE.canTransitionTo(EmploymentStatus.NOT_EMPLOYED));
+        assertTrue(EmploymentStatus.ACTIVE.canTransitionTo(EmploymentStatus.TERMINATED));
+        assertTrue(EmploymentStatus.IN_NOTICE_PERIOD.canTransitionTo(EmploymentStatus.TERMINATED));
         assertFalse(EmploymentStatus.IN_NOTICE_PERIOD.canTransitionTo(EmploymentStatus.ACTIVE));
-        assertFalse(EmploymentStatus.NOT_EMPLOYED.canTransitionTo(EmploymentStatus.ACTIVE));
-        assertFalse(EmploymentStatus.NOT_EMPLOYED.canTransitionTo(EmploymentStatus.IN_NOTICE_PERIOD));
+        assertFalse(EmploymentStatus.TERMINATED.canTransitionTo(EmploymentStatus.ACTIVE));
+        assertFalse(EmploymentStatus.TERMINATED.canTransitionTo(EmploymentStatus.IN_NOTICE_PERIOD));
     }
 }
