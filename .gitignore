@@ -16,3 +16,4 @@ azure-functions/**/target/
 
 # Keycloak custom provider build output
 keycloak/email-sender-brevo/target/
+frontend/.tsupgrader/
