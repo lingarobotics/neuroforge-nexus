@@ -1,0 +1,30 @@
+<section class="page-section">
+  <h1>Resignation request</h1>
+  @if (errorMessage) { <div class="alert alert-error">{{ errorMessage }}</div> }
+  @if (successMessage) { <div class="alert alert-success">{{ successMessage }}</div> }
+  @if (canSubmit) {
+    <div class="card">
+    <p>Submitting this request does not change your employment status. An administrator must review it.</p>
+    <label class="form-label" for="resignationReason">Request details</label>
+    <textarea id="resignationReason" class="form-control" [(ngModel)]="reason" maxlength="1000"></textarea>
+    <button class="btn btn-primary mt-3" type="button" [disabled]="isSubmitting || !reason.trim()"
+      (click)="submit()">{{ isSubmitting ? 'Submitting...' : 'Submit request' }}</button>
+    </div>
+  } @else {
+    <div class="alert alert-info" role="status">
+      Administrator accounts must remain ACTIVE. Transfer administrator access before submitting a resignation request.
+    </div>
+  }
+  <div class="card mt-4">
+    <h2>Your requests</h2>
+    @if (requests.length === 0) {
+      <p class="meta-text">No resignation requests found.</p>
+    } @else {
+      @for (request of requests; track request.id) {
+        <div class="meta-text">
+          {{ request.requestedAt | date }} — {{ request.status }} — {{ request.reason }}
+        </div>
+      }
+    }
+  </div>
+</section>

@@ -2,16 +2,15 @@
   <div class="page-header">
     <div>
       <h1 class="page-title">Projects</h1>
-      <p class="page-subtitle">View and manage projects.</p>
+      <p class="page-subtitle">View and manage projects within your authorization scope.</p>
     </div>
-
   </div>
 
-  @if (errorMessage) { <div class="alert alert-error">{{ errorMessage }}</div> }
-  @if (successMessage) { <div class="alert alert-success">{{ successMessage }}</div> }
+  @if (errorMessage) { <div class="alert alert-error" role="alert">{{ errorMessage }}</div> }
+  @if (successMessage) { <div class="alert alert-success" role="status">{{ successMessage }}</div> }
 
   @if (canCreateProject()) {
-    <div class="card">
+    <div class="card mb-4">
       <h2>Create a project</h2>
       <form (ngSubmit)="createProject()" class="login-form">
         <div class="form-group">
@@ -22,6 +21,19 @@
           <label class="form-label" for="projectDescription">Description</label>
           <textarea id="projectDescription" class="form-control" [(ngModel)]="projectDescription" name="projectDescription"></textarea>
         </div>
+        @if (isAdmin) {
+          <div class="form-group">
+            <label class="form-label" for="projectOwner">Project Owner (optional, defaults to you)</label>
+            <select id="projectOwner" class="form-control" [(ngModel)]="projectOwnerUserId" name="projectOwnerUserId">
+              <option value="">Assign to current administrator</option>
+              @for (candidate of ownerCandidates; track candidate.userId) {
+                <option [value]="candidate.userId">
+                  {{ candidate.userId }} - {{ candidate.name }} ({{ candidate.role }})
+                </option>
+              }
+            </select>
+          </div>
+        }
         <button type="submit" class="btn btn-primary">Create project</button>
       </form>
     </div>
@@ -44,35 +56,102 @@
             <td>{{ project.id }}</td>
             <td>{{ project.name }}</td>
             <td>{{ project.description }}</td>
-            <td>{{ project.status }}</td>
-            <td>{{ project.ownerName }}</td>
+            <td>
+              <span class="badge" [class.badge-success]="project.status === 'ACTIVE'" [class.badge-warning]="project.status === 'ARCHIVED'">
+                {{ project.status }}
+              </span>
+            </td>
+            <td>{{ project.ownerName }} ({{ project.ownerId }})</td>
           </tr>
           <tr>
             <td colspan="5">
-              <button type="button" class="btn btn-outline" (click)="toggleMembers(project.id)">
-                {{ openProjectId === project.id ? 'Hide members' : 'Manage members' }}
-              </button>
-              @if (canManage(project)) {
-                <button type="button" class="btn btn-outline" (click)="toggleProjectStatus(project)">
-                  {{ project.status === 'ACTIVE' ? 'Archive' : 'Reactivate' }}
+              <div class="project-actions">
+                <button type="button" class="btn btn-outline btn-sm" (click)="toggleMembers(project.id)">
+                  {{ openProjectId === project.id ? 'Hide members' : 'View / Manage members' }}
                 </button>
-              }
-              @if (openProjectId === project.id) {
                 @if (canManage(project)) {
-                  <form (ngSubmit)="assignMember(project.id)" class="login-form">
-                    <label class="form-label" [for]="'member-' + project.id">Employee user ID</label>
-                    <input [id]="'member-' + project.id" class="form-control" [(ngModel)]="memberUserId" name="memberUserId" required />
-                    <button class="btn btn-primary" type="submit">Assign member</button>
-                  </form>
+                  <button type="button" class="btn btn-outline btn-sm" (click)="startEdit(project)">
+                    Edit Project
+                  </button>
+                  <button type="button" class="btn btn-outline btn-sm" (click)="toggleProjectStatus(project)">
+                    {{ project.status === 'ACTIVE' ? 'Archive' : 'Reactivate' }}
+                  </button>
                 }
-                <ul>
+              </div>
+
+              @if (editingProjectId === project.id) {
+                <form (ngSubmit)="saveEdit(project)" class="edit-panel">
+                  <div class="form-group">
+                    <label class="form-label" [for]="'edit-name-' + project.id">Project Name</label>
+                    <input [id]="'edit-name-' + project.id" class="form-control" [(ngModel)]="editProjectName" name="editProjectName" required />
+                  </div>
+                  <div class="form-group">
+                    <label class="form-label" [for]="'edit-desc-' + project.id">Description</label>
+                    <textarea [id]="'edit-desc-' + project.id" class="form-control" [(ngModel)]="editProjectDescription" name="editProjectDescription"></textarea>
+                  </div>
+                  @if (isAdmin) {
+                    <div class="form-group">
+                      <label class="form-label" [for]="'edit-owner-' + project.id">Project Owner</label>
+                      <select [id]="'edit-owner-' + project.id" class="form-control" [(ngModel)]="editProjectOwnerUserId" name="editProjectOwnerUserId">
+                        @for (candidate of ownerCandidates; track candidate.userId) {
+                          <option [value]="candidate.userId">
+                            {{ candidate.userId }} - {{ candidate.name }} ({{ candidate.role }})
+                          </option>
+                        }
+                      </select>
+                    </div>
+                  }
+                  <div class="project-actions">
+                    <button type="button" class="btn btn-outline btn-sm" (click)="cancelEdit()">Cancel</button>
+                    <button type="submit" class="btn btn-primary btn-sm">Save Changes</button>
+                  </div>
+                </form>
+              }
+
+              @if (openProjectId === project.id) {
+                @if (canManage(project) && project.status === 'ACTIVE') {
+                  <form (ngSubmit)="assignMember(project.id)" class="member-form">
+                    <label class="form-label" [for]="'member-' + project.id">Assign active employee</label>
+                    @if (activeMemberCandidates.length > 0) {
+                      <select
+                        [id]="'member-' + project.id"
+                        class="form-control"
+                        [(ngModel)]="memberUserIdByProject[project.id]"
+                        [name]="'memberUserId-' + project.id"
+                      >
+                        <option value="">Select employee...</option>
+                        @for (candidate of activeMemberCandidates; track candidate.userId) {
+                          <option [value]="candidate.userId">
+                            {{ candidate.userId }} - {{ candidate.name }} ({{ candidate.role }})
+                          </option>
+                        }
+                      </select>
+                    } @else {
+                      <input
+                        [id]="'member-' + project.id"
+                        class="form-control"
+                        [(ngModel)]="memberUserIdByProject[project.id]"
+                        [name]="'memberUserId-' + project.id"
+                        placeholder="e.g. DEVELOPER-00001"
+                        required
+                      />
+                    }
+                    <button class="btn btn-primary btn-sm" type="submit">Assign member</button>
+                  </form>
+                } @else if (canManage(project) && project.status === 'ARCHIVED') {
+                  <p class="meta-text">Archived projects cannot accept new member assignments.</p>
+                }
+
+                <ul class="member-list">
                   @for (member of membersByProject[project.id] ?? []; track member.userId) {
                     <li>
-                      {{ member.userId }} - {{ member.name }} ({{ member.role }})
+                      <span>{{ member.userId }} - {{ member.name }} ({{ member.role }})</span>
                       @if (canManage(project)) {
-                        <button class="btn btn-outline" type="button" (click)="endMembership(project.id, member.userId)">Remove</button>
+                        <button class="btn btn-outline btn-sm" type="button" (click)="endMembership(project.id, member.userId)">Remove</button>
                       }
                     </li>
+                  } @empty {
+                    <li class="meta-text">No active members found.</li>
                   }
                 </ul>
               }

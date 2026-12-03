@@ -15,6 +15,7 @@ export class AppComponent {
   readonly authState = inject(AuthStateService);
   readonly keycloak = inject(KeycloakService);
   readonly initializationError$ = this.authState.initializationError$;
+  showLogoutDialog = false;
 
   get userName(): string | null {
     const session = this.authState.getSession();
@@ -26,6 +27,15 @@ export class AppComponent {
   }
 
   onLogout(): void {
+    this.showLogoutDialog = true;
+  }
+
+  cancelLogout(): void {
+    this.showLogoutDialog = false;
+  }
+
+  confirmLogout(): void {
+    this.showLogoutDialog = false;
     this.keycloak.logout();
   }
 }

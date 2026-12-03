@@ -1,1 +1,12 @@
 /* Admin registration component styles */
+.registration-instructions {
+  color: #475569;
+  line-height: 1.6;
+  margin-bottom: 1.25rem;
+}
+
+.registration-hint {
+  color: #64748b;
+  font-size: 0.8rem;
+  margin: 0.25rem 0 0;
+}

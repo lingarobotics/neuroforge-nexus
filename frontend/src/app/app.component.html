@@ -7,11 +7,14 @@
     @if (authState.isAuthenticated()) {
       <a routerLink="/dashboard" class="navbar-link">Dashboard</a>
       <a routerLink="/profile" class="navbar-link">Profile</a>
+      @if (!authState.getRoles().includes('ADMIN')) {
+        <a routerLink="/resignation-request" class="navbar-link">Resignation</a>
+      }
+      <a routerLink="/admin/projects" class="navbar-link">Projects</a>
       @if (authState.getRoles().includes('ADMIN')) {
         <a routerLink="/admin/employees" class="navbar-link">Employee Management</a>
-        <a routerLink="/admin/projects" class="navbar-link">Projects</a>
       }
-      <button class="btn btn-outline" (click)="onLogout()">Sign out</button>
+      <button class="btn btn-outline" type="button" (click)="onLogout()">Sign out</button>
     } @else {
       <a routerLink="/login" class="btn btn-primary">Sign in</a>
     }
@@ -22,8 +25,21 @@
   @if (authState.initializationError$ | async; as initializationError) {
     <div class="alert alert-error" role="alert">
       {{ initializationError }}
-      <a routerLink="/register-admin">Initial administrator setup</a>
     </div>
   }
   <router-outlet></router-outlet>
 </main>
+
+@if (showLogoutDialog) {
+  <div class="app-dialog-backdrop" role="presentation" (keydown.escape)="cancelLogout()">
+    <section class="app-dialog" role="alertdialog" aria-modal="true"
+      aria-labelledby="logout-dialog-title" aria-describedby="logout-dialog-description">
+      <h2 id="logout-dialog-title">Sign out?</h2>
+      <p id="logout-dialog-description">You will be signed out of NeuroForge Nexus.</p>
+      <div class="app-dialog-actions">
+        <button class="btn btn-outline" type="button" autofocus (click)="cancelLogout()">Stay signed in</button>
+        <button class="btn btn-primary" type="button" (click)="confirmLogout()">Sign out</button>
+      </div>
+    </section>
+  </div>
+}

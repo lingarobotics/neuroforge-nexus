@@ -1,1 +1,32 @@
 /* App component specific styles */
+.app-dialog-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 1200;
+  display: grid;
+  place-items: center;
+  padding: 1rem;
+  background: rgb(15 23 42 / 65%);
+}
+
+.app-dialog {
+  width: min(100%, 28rem);
+  padding: 1.5rem;
+  border: 2px solid #1e293b;
+  background: #fff;
+  box-shadow: 8px 8px 0 #64748b;
+}
+
+.app-dialog-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 0.75rem;
+  margin-top: 1.5rem;
+}
+
+@media (max-width: 480px) {
+  .app-dialog-actions > button {
+    flex: 1 1 100%;
+  }
+}
