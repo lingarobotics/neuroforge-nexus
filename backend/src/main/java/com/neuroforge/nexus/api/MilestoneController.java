@@ -3,11 +3,17 @@ package com.neuroforge.nexus.api;
 import com.neuroforge.nexus.api.ApiModels.ApiResponse;
 import com.neuroforge.nexus.api.ApiModels.AssignMemberRequest;
 import com.neuroforge.nexus.api.ApiModels.ChangeEmploymentStatusRequest;
+import com.neuroforge.nexus.api.ApiModels.ChangeRoleRequest;
 import com.neuroforge.nexus.api.ApiModels.CreateProjectRequest;
+import com.neuroforge.nexus.api.ApiModels.CredentialDeliveryResponse;
+import com.neuroforge.nexus.api.ApiModels.EmployeeSummaryDto;
+import com.neuroforge.nexus.api.ApiModels.ForgotPasswordRequest;
+import com.neuroforge.nexus.api.ApiModels.NoticePeriodRequest;
 import com.neuroforge.nexus.api.ApiModels.ProjectDto;
 import com.neuroforge.nexus.api.ApiModels.ProjectMemberDto;
 import com.neuroforge.nexus.api.ApiModels.ProvisionEmployeeRequest;
 import com.neuroforge.nexus.api.ApiModels.SessionDto;
+import com.neuroforge.nexus.api.ApiModels.TerminateEmployeeRequest;
 import com.neuroforge.nexus.api.ApiModels.UpdateProjectRequest;
 import com.neuroforge.nexus.api.ApiModels.UserDto;
 import com.neuroforge.nexus.domain.AppRole;
@@ -27,8 +33,8 @@ import org.springframework.security.core.annotation.AuthenticationPrincipal;
 import org.springframework.security.oauth2.jwt.Jwt;
 import org.springframework.web.bind.annotation.DeleteMapping;
 import org.springframework.web.bind.annotation.GetMapping;
-import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PatchMapping;
+import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -53,10 +59,10 @@ public class MilestoneController {
         this.access = access;
     }
 
-    @PostMapping("/auth/admin-registration")
-    @ResponseStatus(HttpStatus.CREATED)
-    public ApiResponse<SessionDto> registerInitialAdmin(@AuthenticationPrincipal Jwt token) {
-        return response("Initial administrator registered", identity.registerInitialAdmin(token));
+    @PostMapping("/auth/forgot-password")
+    public ApiResponse<Void> forgotPassword(@Valid @RequestBody ForgotPasswordRequest request) {
+        identity.requestPasswordReset(request.email());
+        return response("If an active account exists for that email address, password reset instructions have been sent.", null);
     }
 
     @GetMapping("/auth/me")
@@ -72,6 +78,12 @@ public class MilestoneController {
         return response("Employees", employees.listEmployees());
     }
 
+    @GetMapping("/employees/directory")
+    @PreAuthorize("@accessService.hasAnyRole(authentication, 'ADMIN', 'PROJECT_MANAGER')")
+    public ApiResponse<List<EmployeeSummaryDto>> listEmployeeDirectory() {
+        return response("Employee directory", employees.listDirectory());
+    }
+
     @PostMapping("/employees")
     @ResponseStatus(HttpStatus.CREATED)
     @PreAuthorize("@accessService.hasRole(authentication, 'ADMIN')")
@@ -82,6 +94,53 @@ public class MilestoneController {
         return response("Employee provisioned", employees.provision(actor, request));
     }
 
+    @PostMapping("/employees/{userId}/send-credentials")
+    @PreAuthorize("@accessService.hasRole(authentication, 'ADMIN')")
+    public ApiResponse<CredentialDeliveryResponse> sendCredentials(
+            Authentication authentication, @PathVariable String userId) {
+        UserAccount actor = activeUser(authentication);
+        CredentialDeliveryResponse result = employees.sendCredentials(actor, userId);
+        return response("Credential delivery processed", result);
+    }
+
+    @PostMapping("/employees/{userId}/reissue-credentials")
+    @PreAuthorize("@accessService.hasRole(authentication, 'ADMIN')")
+    public ApiResponse<CredentialDeliveryResponse> reissueCredentials(
+            Authentication authentication, @PathVariable String userId) {
+        UserAccount actor = activeUser(authentication);
+        CredentialDeliveryResponse result = employees.reissueCredentials(actor, userId);
+        return response("Credential reissue processed", result);
+    }
+
+    @PostMapping("/employees/{userId}/retry-credentials")
+    @PreAuthorize("@accessService.hasRole(authentication, 'ADMIN')")
+    public ApiResponse<CredentialDeliveryResponse> retryCredentialDelivery(
+            Authentication authentication, @PathVariable String userId) {
+        UserAccount actor = activeUser(authentication);
+        CredentialDeliveryResponse result = employees.retryCredentialDelivery(actor, userId);
+        return response("Credential delivery retry processed", result);
+    }
+
+    @PatchMapping("/employees/{userId}/role")
+    @PreAuthorize("@accessService.hasRole(authentication, 'ADMIN')")
+    public ApiResponse<UserDto> changeRole(
+            Authentication authentication,
+            @PathVariable String userId,
+            @Valid @RequestBody ChangeRoleRequest request) {
+        UserAccount actor = activeUser(authentication);
+        return response("Employee role updated", employees.changeRole(actor, userId, request));
+    }
+
+    @PostMapping("/employees/{userId}/terminate")
+    @PreAuthorize("@accessService.hasRole(authentication, 'ADMIN')")
+    public ApiResponse<UserDto> terminateEmployee(
+            Authentication authentication,
+            @PathVariable String userId,
+            @Valid @RequestBody TerminateEmployeeRequest request) {
+        UserAccount actor = activeUser(authentication);
+        return response("Employee terminated", employees.terminateEmployee(actor, userId, request));
+    }
+
     @PatchMapping("/employees/{userId}/employment-status")
     @PreAuthorize("@accessService.hasRole(authentication, 'ADMIN')")
     public ApiResponse<UserDto> changeEmploymentStatus(
@@ -90,7 +149,8 @@ public class MilestoneController {
             @Valid @RequestBody ChangeEmploymentStatusRequest request) {
         UserAccount actor = activeUser(authentication);
         return response("Employment status updated",
-                employees.changeEmploymentStatus(actor, userId, request.employmentStatus()));
+                employees.changeEmploymentStatus(
+                        actor, userId, request.employmentStatus(), request.reason(), request.effectiveDate()));
     }
 
     @PostMapping("/employees/{userId}/retry-deactivation")
@@ -101,10 +161,25 @@ public class MilestoneController {
         return response("Keycloak deactivation retry scheduled", null);
     }
 
+    @PostMapping("/employees/{userId}/retry-lifecycle-notifications")
+    @PreAuthorize("@accessService.hasRole(authentication, 'ADMIN')")
+    public ApiResponse<Void> retryLifecycleNotifications(
+            Authentication authentication, @PathVariable String userId) {
+        UserAccount actor = activeUser(authentication);
+        employees.retryLifecycleNotifications(actor, userId);
+        return response("Lifecycle notification retry scheduled", null);
+    }
+
     @GetMapping("/projects")
     public ApiResponse<List<ProjectDto>> listProjects(Authentication authentication) {
         UserAccount actor = activeUser(authentication);
         return response("Projects", projects.list(actor));
+    }
+
+    @GetMapping("/projects/{projectId}")
+    public ApiResponse<ProjectDto> getProject(Authentication authentication, @PathVariable Long projectId) {
+        UserAccount actor = activeUser(authentication);
+        return response("Project", projects.getById(actor, projectId));
     }
 
     @PostMapping("/projects")
@@ -122,7 +197,7 @@ public class MilestoneController {
     public ApiResponse<ProjectDto> updateProject(
             Authentication authentication,
             @PathVariable Long projectId,
-            @RequestBody UpdateProjectRequest request) {
+            @Valid @RequestBody UpdateProjectRequest request) {
         UserAccount actor = activeUser(authentication);
         return response("Project updated", projects.update(actor, projectId, request));
     }
