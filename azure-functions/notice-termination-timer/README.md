@@ -44,3 +44,9 @@ mvn test
 The tests bind only to loopback and do not call Azure, Keycloak, or Brevo.
 For Azure host deployment instructions and the Bicep template, see
 `../../infra/azure/README.md`.
+
+---
+
+## Author
+Ramalingam Jayavelu
+Java Virtual Intern, Infosys Springboard

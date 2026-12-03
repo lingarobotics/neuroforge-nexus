@@ -83,3 +83,9 @@ The Function fails its invocation for token acquisition or endpoint non-2xx
 responses, and it does not log token/secret material or error response bodies.
 Timer invocations can recur after host restarts; preserve backend idempotency
 and monitor invocation failures through the platform's protected telemetry.
+
+---
+
+## Author
+Ramalingam Jayavelu
+Java Virtual Intern, Infosys Springboard
