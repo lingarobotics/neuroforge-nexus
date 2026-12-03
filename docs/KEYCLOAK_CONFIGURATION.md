@@ -180,64 +180,46 @@ The database remains authoritative.
 
 ## 7. Initial Administrator Bootstrap
 
-The initial administrator is established through a controlled registration process.
-
-The application exposes:
-
-`http://localhost:4200/register-admin`
-
-This endpoint is intended for the one-time initial administrator bootstrap, not unrestricted public registration.
+The initial administrator is provisioned during deployment before the application accepts traffic, rather than through a public web registration flow.
 
 ### Bootstrap procedure
 
 **Step 1: Prepare the environment**
 
-Copy `.env.example` to `.env`, replace the example credentials and start the Docker Compose stack.
+Copy `.env.example` to `.env`, replace the example credentials, and configure:
+- `INITIAL_ADMIN_EMAIL`: authorized initial administrator email.
+- `INITIAL_ADMIN_NAME`: display name when creating a new identity.
+- `INITIAL_ADMIN_EXISTING_KEYCLOAK_SUBJECT`: optional explicit subject when adopting an approved existing Keycloak identity. Its password is not reset.
 
-**Step 2: Create the initial Keycloak identity**
+**Step 2: Run the deployment bootstrap job**
 
-Open:
+Run `scripts/bootstrap-initial-admin.ps1` (invoked automatically before `spring-boot:run` in `scripts/start-backend.ps1`). Under the singleton database lock (`initial_admin_registration` row `1`), the job:
+1. Exits idempotently if an `ADMIN` account already exists in PostgreSQL (reconciling `ACTIVE` status if it matches the configured initial administrator, without modifying any password).
+2. Otherwise, adopts the exact Keycloak subject in `INITIAL_ADMIN_EXISTING_KEYCLOAK_SUBJECT` (verifying email match and `enabled=true`, preserving its password, and reconciling email verification and stale required actions), or creates a passwordless Keycloak user with an `UPDATE_PASSWORD` action. A newly created identity receives a Keycloak-hosted setup email; the action link expires after 24 hours. An identity marked as an incomplete bootstrap can be reused to resend the action email if a previous attempt was interrupted.
+3. Assigns the application administrator identity, synchronizes a newly created Keycloak username, persists the `UserAccount` as `ADMIN` and `ACTIVE`, marks `initial_admin_registration` `COMPLETED`, and writes an `INITIAL_ADMIN_PROVISIONED` audit record.
 
-`http://localhost:8082/admin`
+**Step 3: Normal login and password management**
 
-Create the initial user using the exact email configured in `INITIAL_ADMIN_EMAIL`.
+- The administrator signs in through `/login` via OIDC Authorization Code Flow with PKCE S256.
+- Authenticated password changes are initiated from `/profile` using Keycloak's `UPDATE_PASSWORD` action.
+- Forgotten-password resets use `/forgot-password` (`POST /api/v1/auth/forgot-password`).
+- `/register-admin?transferToken=...` remains exclusively for completing **Transfer Admin Access** invitations.
 
-For the local setup, verify the email and establish a password through the Keycloak Admin Console.
+### Required-action provider representation
 
-**Step 3: Start application registration**
+For Keycloak 26.0.7, the built-in required-action representations use explicit provider IDs: `VERIFY_EMAIL` has `alias: "VERIFY_EMAIL"` and `providerId: "VERIFY_EMAIL"`; `UPDATE_PASSWORD` has `alias: "UPDATE_PASSWORD"` and `providerId: "UPDATE_PASSWORD"`. In the realm export, both are enabled, have `defaultAction: false`, and use priorities 10 and 20 respectively.
 
-Open:
+`keycloak/bootstrap.sh` reconciles these registrations through Keycloak's `authentication/register-required-action` Admin REST endpoint and verifies the returned provider IDs.
 
-`http://localhost:4200/register-admin`
-
-Enter the configured email and authenticate through Keycloak.
-
-**Step 4: Validate and claim administrator registration**
-
-The backend:
-
-1. Validates the authenticated token.
-2. Checks the signed-in email against `INITIAL_ADMIN_EMAIL`.
-3. Checks the existing administrator registration state.
-4. Atomically claims the one-time registration record in PostgreSQL.
-5. Creates the application administrator account.
-
-Once the registration state is completed, another user cannot claim the initial administrator role through this endpoint.
-
-### Why is this process restricted?
-
-Administrator access provides authority over employee provisioning and application management.
-
-Allowing unrestricted registration or role self-selection would expose the application to unauthorized privilege assignment.
-
-The initial administrator is therefore established through an explicitly configured identity and a one-time backend-controlled registration operation.
+The Keycloak master-realm bootstrap administrator (`KEYCLOAK_ADMIN`) is an infrastructure operator account. It is not the NeuroForge application administrator and is never used to sign into the application as `ADMIN`.
 
 **Configuration constraints:**
 
 - Public Keycloak registration must remain disabled.
 - Direct Access Grants must remain disabled.
 - `INITIAL_ADMIN_EMAIL` must match the intended initial administrator identity.
-- The one-time registration state must be preserved in PostgreSQL.
+- The backend service account retains only the configured `manage-users` and `view-users` realm-management roles.
+- The singleton coordination row in `initial_admin_registration` must be preserved in PostgreSQL for admin role-change and transfer serialization.
 
 ## 8. Local Keycloak Endpoints
 
@@ -283,6 +265,10 @@ The local configuration depends on environment variables, including:
 - `KEYCLOAK_ADMIN_PASSWORD`
 - `KEYCLOAK_ADMIN_CLIENT_SECRET`
 - `INITIAL_ADMIN_EMAIL`
+- `NOTICE_TIMER_CLIENT_SECRET`
+- `BREVO_API_KEY`
+- `BREVO_SENDER_EMAIL`
+- `BREVO_SENDER_NAME`
 
 The actual `.env` file contains local credentials and must not be committed.
 
@@ -300,12 +286,13 @@ The following must be reviewed before production use:
 - Exact allowed web origins and redirect URIs.
 - Production-grade secrets management.
 - Confidential client secret rotation.
-- SMTP configuration for email verification and password recovery.
+- The Keycloak 26.0.7 `EmailSenderProvider` module in `keycloak/email-sender-brevo/` sends Keycloak-generated verification and password-reset content directly to the Brevo Transactional Email REST API. Configure Keycloak's default email-sender provider as `brevo`; the current Compose configuration does not yet select it. Do not configure SMTP or relay these messages through the Spring EmailService.
+- Configure the Brevo API key through Azure Key Vault or an equivalent secret store in production, and use a sender identity verified in Brevo.
 - Keycloak database persistence and backup.
 - Production database credentials and network restrictions.
 - Appropriate operational monitoring.
 
-Local `.env.example` values must never be reused as production credentials.
+The provider module's tests use a local HTTP stub; no live Keycloak or Brevo integration was verified as part of this source change. The provider does not currently persist Brevo message IDs or reconcile Keycloak email webhook events. Local `.env.example` values must never be reused as production credentials.
 
 ---
 

@@ -110,7 +110,7 @@ Replace example passwords and secrets with local-only development values.
 
 Important configuration requirements:
 
-- `POSTGRES_PASSWORD`, `KC_DB_PASSWORD`, and `SPRING_DATASOURCE_PASSWORD` must match because Keycloak and the application use separate schemas in the same PostgreSQL database.
+- `KC_DB_PASSWORD` must match `POSTGRES_PASSWORD` because Keycloak and the application use separate schemas in the same PostgreSQL database. The host-run Spring datasource reads `POSTGRES_PASSWORD` directly.
 - `KEYCLOAK_ADMIN_CLIENT_SECRET` must match wherever it is configured. The compose bootstrap assigns this secret to the imported confidential backend client.
 - Configure `INITIAL_ADMIN_EMAIL` with the email address intended for the initial administrator.
 
@@ -154,6 +154,12 @@ Open a separate PowerShell terminal from the repository root:
 ```powershell
 .\scripts\start-backend.ps1
 ```
+
+The script loads the root `.env` into its process before starting Maven. Run the
+backend with this script rather than invoking `mvn spring-boot:run` directly:
+Maven does not load `.env` itself. The backend uses the shared `POSTGRES_*`
+settings from `.env` for its datasource, so Flyway and JPA use the same
+credentials as the Docker Compose PostgreSQL service.
 
 The backend starts on:
 
@@ -231,31 +237,38 @@ Authorized API Response
 - PostgreSQL provides the authoritative application role and employment status.
 - Application permissions are evaluated independently for every API request.
 - Keycloak role claims are not authoritative for application authorization.
+- Employees can authenticate with their registered email or Employee ID. Existing Employee IDs are preserved through role changes.
 
 ## Initial Administrator Provisioning
 
-The first application administrator is established through a controlled, one-time registration process.
+The first application administrator is provisioned during deployment before the backend accepts traffic, using `scripts/bootstrap-initial-admin.ps1` (invoked automatically by `scripts/start-backend.ps1`):
 
-1. Create the intended administrator identity in Keycloak using the local Keycloak administrator.
-2. Use the exact email configured through `INITIAL_ADMIN_EMAIL`.
-3. Confirm the account's email in Keycloak for local development.
-4. Open:
+1. Configure `INITIAL_ADMIN_EMAIL` and `INITIAL_ADMIN_NAME` in `.env`; optionally set `INITIAL_ADMIN_EXISTING_KEYCLOAK_SUBJECT` to adopt an approved existing Keycloak identity without changing its password.
+2. Run `scripts/bootstrap-initial-admin.ps1` (or `scripts/start-backend.ps1`). The idempotent bootstrap job creates or adopts the Keycloak user, sends a Keycloak-hosted password setup email for a newly created identity, assigns `ADMIN` and `ACTIVE` in PostgreSQL, and marks initial setup complete before HTTP traffic is served.
+3. The administrator signs in normally through `/login` using the OIDC authorization-code flow with PKCE S256. Authenticated password changes are initiated from `/profile` via Keycloak (`UPDATE_PASSWORD`), and forgotten-password resets use `/forgot-password`.
 
-   `http://localhost:4200/register-admin`
+The Keycloak master-realm bootstrap administrator (`KEYCLOAK_ADMIN`) is an infrastructure operator account and is separate from the NeuroForge application administrator created by this workflow.
 
-5. Enter the configured email and authenticate through Keycloak.
-6. The backend validates the signed token email against the deployment configuration.
-7. The backend claims the singleton PostgreSQL registration record under a database lock.
-8. Only the first successful registration receives the `ADMIN` application role.
+Administrator access changes after initial setup use the separate **Transfer Admin Access** workflow. The current administrator remains active until the invited recipient completes registration and authenticates with the invitation. The transfer promotes the recipient and moves the previous administrator to the `DEVELOPER` role in one database transaction.
 
-Subsequent registration attempts return a conflict.
+Set `ADMIN_TRANSFER_ENCRYPTION_KEY` in `.env` to a unique base64-encoded 32-byte key. Generate one in PowerShell with:
+
+```powershell
+$bytes = New-Object byte[] 32
+$rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+$rng.GetBytes($bytes)
+[Convert]::ToBase64String($bytes)
+$rng.Dispose()
+```
+
+Keep the key stable across application restarts and while invitation emails are pending retries; it encrypts bearer invitation URLs stored in the email outbox.
 
 **Security restrictions:**
 
 - Public Keycloak user registration must remain disabled.
 - Direct Access Grants must remain disabled.
 - Initial administrator registration is not a general-purpose registration mechanism.
-- Do not repeat initial administrator registration after successful completion.
+- Do not repeat initial administrator bootstrap after successful completion.
 
 ## Employee Management
 
@@ -273,17 +286,21 @@ The provisioning workflow:
 
 The application generates a unique User ID for each employee.
 
+Before provisioning, an administrator must manually verify email ownership and confirm that verification in the provisioning form. Employee IDs remain stable when roles change; the role prefix in an existing ID is not an authorization claim. Ordinary employee provisioning and role changes cannot grant `ADMIN`; use the transfer workflow.
+
 ### Employee Credentials
 
 Employee credentials are managed by Keycloak.
 
-Employee provisioning creates the identity and application account, but does not guarantee that an activation email has been delivered.
+Administrators can provision employees, but a Keycloak-hosted password setup email is sent only after an administrator explicitly selects **Send Password Setup**. Employees set their own password on Keycloak; the application never receives it. **Resend Setup Link** does not change an existing password unless the recipient completes the Keycloak action.
 
-Before an employee can sign in, a password must be established in Keycloak.
+Public employee self-registration is unavailable. Employee accounts are created through administrator-controlled provisioning. Administrator transfer remains an invitation-only workflow at `/register-admin`; a new recipient receives a separate Keycloak-hosted password setup email.
 
-For local development, an administrator may set an initial password through the Keycloak Admin Console.
+Forgot-password remains a separate Keycloak password-reset workflow.
 
-Email-based activation and password recovery require valid Keycloak SMTP configuration.
+The Keycloak Brevo EmailSenderProvider handles password setup and recovery messages. Verify its sender configuration before relying on email delivery. Employee lifecycle notifications and administrator-transfer invitations use the Spring EmailService and Brevo Transactional Email REST API. SMTP is not used.
+
+For an existing Keycloak realm, run `docker compose run --rm keycloak-bootstrap` to apply the disabled email-verification setting and the configured password policy. Reissuing an employee setup link does not reset or otherwise change the existing password.
 
 ### Employment Lifecycle
 
@@ -296,12 +313,20 @@ ACTIVE
 IN_NOTICE_PERIOD
    |
    v
-NOT_EMPLOYED
+TERMINATED
 ```
 
 - Employment status is maintained in PostgreSQL.
 - Employee records and audit history are retained.
-- The final transition queues a retryable Keycloak account deactivation.
+- Employees submit resignation requests; an administrator approves the notice-period transition.
+- Administrators may deny requests with an internal reason. A denial leaves employment `ACTIVE` and starts a three-month cooldown; the internal reason is excluded from employee-facing email.
+- Administrator accounts remain `ACTIVE`; administrator access must be transferred before an administrator can leave that role.
+- The expected last day uses configurable `NOTICE_PERIOD_DAYS` calendar days in `Asia/Kolkata`, defaulting to 90.
+- An Azure Function calls the secured backend daily at midnight IST to process due terminations.
+- Configure the Function App with `KEYCLOAK_BASE_URL`, `KEYCLOAK_REALM`, `KEYCLOAK_CLIENT_ID=neuroforge-notice-scheduler`, `KEYCLOAK_CLIENT_SECRET`, `NOTICE_TERMINATION_API_URL`, and `NOTICE_TERMINATION_CRON`.
+- Store production Brevo and scheduler credentials in Azure Key Vault or an equivalent secret store; the Function App must be able to reach Keycloak and the backend over HTTPS.
+- Termination queues Keycloak account deactivation and revokes existing sessions.
+- Lifecycle email delivery is asynchronous and retryable; credential delivery still requires an explicit Admin action.
 - Employment status changes do not delete employee records.
 
 ### Project Assignments
@@ -379,7 +404,8 @@ Invoke-RestMethod http://localhost:8081/actuator/health
 - Evaluate application roles and employment status from PostgreSQL.
 - Use HTTPS and secure hostname configuration in production.
 - Configure persistent storage for PostgreSQL.
-- Configure SMTP before enabling email-dependent account activation and password recovery.
+- Configure Brevo API credentials and a verified sender before enabling email-dependent lifecycle notifications, credential delivery, or password recovery.
+- Store production secrets in Azure Key Vault or an equivalent secret store; do not put credentials in source control.
 - Replace all development credentials before deployment.
 
 ## Data Persistence and Cleanup

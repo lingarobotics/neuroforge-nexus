@@ -115,6 +115,9 @@ The startup script:
 `scripts/start-backend.ps1`
 
 loads environment variables from the root `.env` file before invoking Maven.
+Use this script instead of running Maven directly, because Maven does not load
+`.env`. The backend datasource derives its host, port, database, username and
+password from the shared `POSTGRES_*` settings used by Docker Compose.
 
 Flyway manages database schema migrations during application startup.
 
@@ -158,9 +161,9 @@ If host port `5432` becomes available, the PostgreSQL host mapping can be change
 
 `POSTGRES_PORT=5432`
 
-The corresponding `SPRING_DATASOURCE_URL` in `.env` must also be updated to use port `5432`.
-
-The internal Docker service port remains `5432`; changing the host mapping does not require changing Docker-internal service communication.
+The host-run Spring datasource reads the same `POSTGRES_PORT` value. The
+internal Docker service port remains `5432`; changing the host mapping does not
+change Docker-internal service communication.
 
 ## 5. Database Isolation Strategy
 
@@ -208,11 +211,10 @@ The actual `.env` file contains local values and credentials and must not be com
 
 | Configuration | Consumer |
 |---|---|
-| PostgreSQL credentials and port | Docker Compose |
+| PostgreSQL credentials and port | Docker Compose and host-run Spring datasource |
 | Keycloak administrator credentials | Docker Compose bootstrap |
 | Backend confidential client secret | Keycloak bootstrap and Spring Boot |
 | Initial administrator email | Spring Boot |
-| Database connection URL | Spring Boot |
 
 ### How configuration is loaded
 

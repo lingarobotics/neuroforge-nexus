@@ -3,7 +3,7 @@
 **Project:** NeuroForge Nexus  
 **Milestone:** 01  
 **Document Type:** Current Implementation Record  
-**Status:** Implemented foundation with outstanding workflows  
+**Status:** Implementation verified by targeted local checks; external workflow and production acceptance remain pending
 **Technology:** Angular 20, Java 25, Spring Boot, PostgreSQL, Keycloak 26.0.7
 
 ---
@@ -18,7 +18,7 @@ The milestone introduces:
 
 - Centralized authentication through Keycloak.
 - A unified login interface.
-- Controlled initial administrator registration.
+- Deployment-time initial administrator bootstrap and invitation-validated administrator transfer.
 - Administrator-controlled employee provisioning.
 - PostgreSQL-backed application roles and employment status.
 - Employee profile and dashboard views.
@@ -114,29 +114,22 @@ The requested role is compared with the database role. The backend does not gran
 
 **Trade-off:** The user receives a simple role-aware login experience without allowing the client to decide its own privileges.
 
-## 4. Controlled Administrator Registration
+## 4. Initial Administrator Bootstrap and Administrator Transfer
 
 ### Implementation
 
-The application provides a dedicated initial administrator registration route:
+The initial application administrator is provisioned during deployment through `scripts/bootstrap-initial-admin.ps1`, before normal backend traffic is served. There is no public initial-administrator or employee self-registration route.
 
-`/register-admin`
+The bootstrap uses `INITIAL_ADMIN_EMAIL` and `INITIAL_ADMIN_NAME`. A newly created Keycloak identity has no password and receives a Keycloak-hosted `UPDATE_PASSWORD` action email. An explicitly configured existing Keycloak subject may be adopted without resetting its password.
 
-This is not a public user-registration mechanism.
+Subsequent administrator changes use the separate invitation-validated `/register-admin?transferToken=...` workflow:
 
-The initial administrator is established through a controlled bootstrap process.
+1. An active administrator creates a transfer invitation for a specific recipient email. The invitation expires after 24 hours; the current administrator remains unchanged while it is pending.
+2. The recipient opens the invitation and submits their name and invited email to `/api/v1/auth/admin-transfer-registration`. Spring validates the invitation and provisions a new passwordless Keycloak identity only when needed.
+3. For a new identity, Keycloak sends an `UPDATE_PASSWORD` setup email. Its action link cannot outlive the transfer invitation and returns to `/register-admin?transferToken=...`. Existing identities are directed to sign in instead.
+4. After Keycloak authentication, the backend validates the invitation, recipient email, active identity and current administrator, then atomically promotes the recipient and moves the previous administrator to `DEVELOPER`.
 
-1. An identity is created in Keycloak by the local identity administrator.
-2. Its email must match the configured `INITIAL_ADMIN_EMAIL`.
-3. The intended administrator authenticates through Keycloak.
-4. The backend validates the signed token and checks the authenticated email against the configured email.
-5. The backend locks the singleton initial-registration record in PostgreSQL.
-6. The first valid registration creates the application administrator account.
-7. The registration state changes from `PENDING` to `COMPLETED`.
-
-The database also checks whether an administrator already exists. Subsequent attempts are rejected.
-
-### Why is the administrator not exposed through public registration?
+### Why is administrator access not exposed through public registration?
 
 The administrator role carries authority over employee provisioning and application management.
 
@@ -147,10 +140,10 @@ The implementation therefore uses:
 - Disabled public Keycloak registration.
 - Disabled Direct Access Grants.
 - A configured initial administrator email.
-- A one-time registration state in PostgreSQL.
-- A database lock to protect the initial registration operation.
+- Deployment-time bootstrap and a singleton PostgreSQL coordination row.
+- A recipient-specific, expiring invitation for administrator transfers.
 
-The administrator is established through a controlled bootstrap process rather than self-assigned through a public form.
+Administrator access is established through deployment bootstrap or an invitation-validated transfer, never through an employee self-registration form.
 
 **Trade-off:** Initial setup requires administrative preparation, but the application avoids exposing unrestricted administrator registration.
 
@@ -187,33 +180,21 @@ The implementation supports the following application roles:
 | Tester | `TESTER` |
 | DevOps Engineer | `DEVOPS_ENGINEER` |
 
-### Why does the administrator provision employees instead of allowing self-registration?
+### Which account creation workflows are supported?
 
-NeuroForge Nexus models an organizational environment.
+Administrators provision employees and select their application role. Password setup remains a separate, explicit administrator action: Keycloak emails an `UPDATE_PASSWORD` link, and the employee enters the password on the Keycloak-hosted page.
 
-An employee's application identity is associated with an organizational role and employment status. These are not simply preferences that an individual should be able to assign to themselves.
+Public employee self-registration is not supported. The only public registration-related endpoint is the invitation-validated administrator-transfer workflow; it cannot create ordinary employees or grant administrator access without a valid transfer.
 
-Administrator-controlled provisioning provides:
-
-- Controlled account creation.
-- Centralized role assignment.
-- Prevention of unauthorized application accounts.
-- Consistent employee identification.
-- A defined entry point for the employment lifecycle.
-
-The application therefore treats employee creation as an administrative operation.
+Employee accounts do not require Keycloak email verification. No password is submitted to Spring Boot, and provisioning alone does not trigger a setup email. Password-reset emails remain a separate workflow.
 
 ### Important distinction: Identity creation versus credential activation
 
-Employee provisioning creates the Keycloak identity and PostgreSQL application account.
+Employee provisioning creates the passwordless Keycloak identity and PostgreSQL application account. An administrator must explicitly request the Keycloak-hosted password setup email. Reissuing sends another setup link; it does not reset an existing password unless the recipient completes the Keycloak action.
 
-It does not guarantee that the employee has received an activation email or established a password.
+Realm-wide Keycloak email verification remains disabled. The Keycloak Brevo REST `EmailSenderProvider` is selected by the Compose configuration for Keycloak password setup and recovery messages. Application lifecycle notifications and administrator-transfer invitations use the Spring EmailService and Brevo Transactional Email REST API. SMTP is not used. Existing realm settings are reconciled by rerunning `docker compose run --rm keycloak-bootstrap`.
 
-The employee must have a valid Keycloak credential before signing in.
-
-For local development, an administrator can establish an initial password through the Keycloak Admin Console.
-
-Email-based activation and password recovery depend on a working Keycloak SMTP configuration.
+Lifecycle messages are queued with the employment transition and delivered asynchronously. Brevo's successful response is recorded as `ACCEPTED`, not final delivery. Configure the Brevo transactional webhook with an `X-Brevo-Webhook-Key` header matching `BREVO_WEBHOOK_SECRET` to record delivery/bounce events; webhook events are authenticated and deduplicated.
 
 ## 6. Employment Lifecycle Management
 
@@ -225,7 +206,7 @@ The implementation defines three employment states:
 
 - `ACTIVE`
 - `IN_NOTICE_PERIOD`
-- `NOT_EMPLOYED`
+- `TERMINATED`
 
 The supported transitions are:
 
@@ -238,7 +219,7 @@ The supported transitions are:
           |
           | Employment ends
           v
-     NOT_EMPLOYED
+     TERMINATED
 ```
 
 The backend explicitly validates the permitted transitions.
@@ -257,23 +238,21 @@ It provides a distinct business state that can be recorded and managed instead o
 
 There is an important implementation detail in the current source code.
 
-`AccessService.currentUser()` only resolves accounts whose employment status is `ACTIVE`.
+`AccessService.currentUser()` resolves the account from PostgreSQL and denies it only when employment status is `TERMINATED`.
 
 Consequently:
 
 - `ACTIVE`: The account is eligible for protected application access.
-- `IN_NOTICE_PERIOD`: The account is retained in PostgreSQL, but protected application API access is denied.
-- `NOT_EMPLOYED`: Protected application API access is denied.
+- `IN_NOTICE_PERIOD`: The account remains eligible for protected application access under the existing PostgreSQL-backed role policy.
+- `TERMINATED`: Protected application API access is denied, including requests using previously issued JWTs.
 
-Therefore, the current implementation treats entry into the notice period as immediate application-access restriction.
-
-This is an implemented behavior, not an assumption that notice-period employees retain normal access.
-
-Whether notice-period employees should retain limited or full application access is a business policy decision for a future refinement.
+The notice-period transition does not itself revoke application access. Termination changes the database status before the next protected API request is authorized.
 
 ### Final employment transition and identity deactivation
 
-When an employee transitions to `NOT_EMPLOYED`:
+An employee submits a resignation request; an administrator approves it to transition `ACTIVE` to `IN_NOTICE_PERIOD`. The expected last day is calculated using `NOTICE_PERIOD_DAYS` (default 90) calendar days in `Asia/Kolkata`. Azure Functions invokes the secured backend eligibility endpoint daily; the backend performs the transition when the cutoff is reached and catches up after missed runs.
+
+When an employee transitions to `TERMINATED`:
 
 1. The employment status is updated in PostgreSQL.
 2. A Keycloak deactivation event is added to the deactivation outbox.
@@ -388,40 +367,46 @@ The application schema contains business records, while Keycloak manages its own
 
 This separation prevents the application from treating identity-provider records as its business data model.
 
-## 10. Implemented Functionality and Outstanding Work
+## 10. Implemented Functionality and Verification Status
 
-This section distinguishes functionality present in the source code from workflows that still require configuration, integration or further verification.
+This section distinguishes implementation present in the current source from behavior verified by tests or a running integration environment. The original 36-criterion specification was not present in the repository snapshot, so this section only assesses requirements explicitly available in the project and task instructions.
 
-### Implemented in the current source
+### Implemented in source; not all integration/runtime verified
 
 - [x] Angular unified login interface.
 - [x] Keycloak OIDC integration.
 - [x] Authorization Code Flow with PKCE S256 configuration.
 - [x] Backend JWT validation.
 - [x] PostgreSQL-backed application authorization.
-- [x] One-time initial administrator registration.
+- [x] Deployment-time initial administrator bootstrap and invitation-validated administrator transfer.
 - [x] Administrator-only employee provisioning endpoint.
 - [x] Keycloak employee identity creation through the backend service client.
 - [x] Application employee record creation.
 - [x] Application-generated employee User IDs.
 - [x] Employee listing and profile display.
 - [x] Employment status transition validation.
-- [x] Notice-period state.
+- [x] Employee resignation request and administrator approval workflow.
+- [x] `ACTIVE`, `IN_NOTICE_PERIOD`, and `TERMINATED` employment states.
+- [x] Configurable `NOTICE_PERIOD_DAYS` calendar calculation in `Asia/Kolkata`.
+- [x] Azure Function timer and secured due-termination endpoint.
+- [x] Immediate and due-date termination through the same backend workflow.
+- [x] Lifecycle notification outbox, Brevo REST delivery, tracking, retries and webhook event deduplication.
+- [x] Keycloak Brevo `EmailSenderProvider` module and local image build configuration.
 - [x] Final employment transition and deactivation outbox.
 - [x] Scheduled Keycloak deactivation worker with retry handling.
 - [x] Audit logging for key employee operations.
 - [x] Project creation and management foundation.
 - [x] Project membership assignment and history.
 
-### Incomplete or requiring further verification
+### Incomplete or not verified in an integration environment
 
 #### 1. Employee activation email
 
-The source creates employee identities but does not establish that an activation email is successfully delivered.
+The source creates employee identities but does not automatically send credentials.
 
-Keycloak email verification is enabled in the realm configuration, but SMTP delivery requires external configuration.
+The custom Keycloak 26.0.7 EmailSenderProvider sends directly to Brevo REST when selected. Email verification is disabled by policy. The current Compose configuration does not select the provider as Keycloak's default, so password-reset email delivery is not established. Explicit Admin credential delivery uses the Spring EmailService.
 
-**Remaining work:** Configure SMTP and verify the complete employee activation journey.
+**Not verified:** Configure API keys and a verified sender, then verify the complete employee activation journey in a non-production environment. No external email was sent during this implementation.
 
 #### 2. Forgot password
 
@@ -429,13 +414,13 @@ The Keycloak realm enables the password-reset capability through `resetPasswordA
 
 However, enabling the feature in configuration does not prove that the email-based reset workflow is operational.
 
-**Remaining work:** Configure SMTP and test the complete forgot-password process, including the reset link and successful password update.
+**Not verified:** Verify the complete forgot-password process, including the reset link and successful password update, against a running Keycloak and Brevo configuration.
 
 #### 3. Employee first-time login
 
 An employee identity can be created, but the complete first-time login experience has not been established merely by creating the account.
 
-**Remaining work:** Verify password establishment, email verification where required, first login and application session creation.
+**Not verified:** Exercise administrator provisioning and Keycloak-hosted password setup against a running Keycloak/Brevo environment, then verify first login and application session creation. Public employee self-registration is unavailable; no external email was sent during source verification.
 
 #### 4. End-to-end employee provisioning verification
 
@@ -445,9 +430,9 @@ The complete operation must be verified against a running Keycloak and PostgreSQ
 
 #### 5. Notice-period access policy
 
-The current backend denies protected application access to every employee whose status is not `ACTIVE`.
+The backend authorizes users whose employment status is not `TERMINATED`.
 
-**Remaining work:** Confirm whether `IN_NOTICE_PERIOD` should mean immediate access revocation or restricted access until the final employment transition. Implement the agreed policy consistently across the backend and user experience.
+**Implemented:** `IN_NOTICE_PERIOD` employees retain access under the existing PostgreSQL-backed role policy. `TERMINATED` employees are denied on subsequent protected API requests, including requests using previously issued JWTs.
 
 #### 6. Profile management
 
@@ -457,9 +442,30 @@ The current profile view displays authenticated account information.
 
 #### 7. Production deployment hardening
 
-The current infrastructure is designed for local development.
+The source includes a Bicep template for the timer Function App, but cloud deployment, resource provisioning and production configuration were not performed.
 
-**Remaining work:** Configure production secrets, HTTPS, secure hostname settings, SMTP, production database operations, deployment configuration and operational monitoring.
+The Bicep template now uses a dedicated user-assigned identity for Azure Functions storage access and a Key Vault reference for the scheduler secret. The timer rejects non-HTTPS and credential-bearing endpoint URLs. The Bicep template compiled successfully without deployment.
+
+**Not verified:** Configure the existing RBAC-enabled Key Vault and secret, deploy the template, verify role assignments and reference resolution in Azure, use secure hostnames and production database operations, package the Function with Azure Functions Core Tools, verify provider selection in the deployed Keycloak image, and exercise timer connectivity and operational monitoring.
+
+### Verification completed for this source snapshot
+
+- Backend Maven tests: 68 passed.
+- Frontend tests: 18 passed and the production build passed in the prior direct validation run.
+- Frontend runtime validation plan: a prior replay passed all 3 assertions, including browser-style navigation to the admin-registration callback route. The latest replay passed the route assertion but the build and test assertions stopped with Node.js out-of-memory errors; no application failure was established by that run.
+- Keycloak Brevo provider tests: 4 passed using a local HTTP stub; no live Brevo request was made.
+- Notice timer tests: 6 passed.
+- Bicep compilation and Docker Compose configuration validation passed; no Azure deployment was performed.
+- Flyway V1–V6 were replayed successfully against a disposable, network-isolated PostgreSQL 16 instance. The legacy employment-status conversion, inactive-admin demotion, and valid/invalid status checks passed.
+- The live database's read-only Flyway history query in the configured `neuroforge` schema confirmed V1–V6 as successful.
+- The live Keycloak bootstrap was run twice. Admin REST and read-only database checks confirmed `VERIFY_EMAIL` and `UPDATE_PASSWORD` have matching uppercase aliases/provider IDs, are enabled, are not default actions, and have priorities 10 and 20. No direct SQL updates were made.
+- The configured frontend callback URL returned HTTP 200 with a browser `Accept: text/html` header.
+
+### Not verified or intentionally not exercised
+
+- No registration email was sent, no user was created, and no live end-to-end administrator activation was attempted. Real email delivery depends on selecting the custom Keycloak Brevo provider and supplying a verified sender/API configuration.
+- Live Azure deployment, Function packaging with Azure Functions Core Tools, production configuration, and operational monitoring were not verified.
+- The repository snapshot does not contain the referenced 36-criterion acceptance specification; no claim is made that an unavailable checklist has passed.
 
 ## 11. Milestone One Assessment
 
@@ -473,9 +479,9 @@ The most important architectural decision is the separation between:
 
 The implementation also establishes a controlled administrator bootstrap, administrator-driven employee provisioning and a defined employment lifecycle.
 
-The milestone is therefore a functional implementation foundation, but not a fully completed employee onboarding and offboarding experience.
+Local builds, automated tests, migration checks, and Keycloak provider reconciliation have been verified as recorded above, but the latest frontend plan replay was blocked by host memory pressure and the milestone is not verified end to end. In particular, real Brevo delivery, a live initial-administrator activation, and Azure deployment remain unverified. Do not treat compilation or unit tests as proof of those external workflows or production behavior.
 
-Email-dependent account activation and password recovery, complete first-time employee login verification, and the final notice-period access policy remain important follow-up items.
+Brevo acceptance is recorded separately from final delivery. Lifecycle email failures are retained and retryable; they do not reverse employment transitions. The sender identity must be verified in Brevo before delivery can be relied on.
 
 ---
 
