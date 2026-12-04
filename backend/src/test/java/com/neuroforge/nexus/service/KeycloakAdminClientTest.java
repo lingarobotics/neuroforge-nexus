@@ -349,6 +349,30 @@ class KeycloakAdminClientTest {
         server.verify();
     }
 
+    @Test
+    void preservesRelativeAuthPathAndNormalizesTrailingSlashForTokenAndAdminRequests() {
+        RestClient.Builder builder = RestClient.builder();
+        MockRestServiceServer server = MockRestServiceServer.bindTo(builder).build();
+        KeycloakAdminClient client = new KeycloakAdminClient(
+                builder,
+                "http://keycloak.test/auth/",
+                "neuroforge-nexus",
+                "neuroforge-backend",
+                "test-client-secret");
+        server.expect(requestTo("http://keycloak.test/auth/realms/neuroforge-nexus/protocol/openid-connect/token"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withSuccess(
+                        "{\"access_token\":\"test-token\",\"expires_in\":300}",
+                        MediaType.APPLICATION_JSON));
+        server.expect(requestTo("http://keycloak.test/auth/admin/realms/neuroforge-nexus/users"))
+                .andExpect(method(HttpMethod.POST))
+                .andRespond(withStatus(HttpStatus.CREATED)
+                        .header("Location", "http://keycloak.test/auth/admin/realms/neuroforge-nexus/users/subject-9"));
+
+        assertEquals("subject-9", client.createUser("Neha Patel", "neha@example.test", "DEVELOPER-00009"));
+        server.verify();
+    }
+
     private static KeycloakAdminClient client(RestClient.Builder builder) {
         return new KeycloakAdminClient(
                 builder, "http://keycloak.test", "neuroforge-nexus", "neuroforge-backend", "test-client-secret");
