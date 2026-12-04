@@ -1,0 +1,179 @@
+<div class="page-container">
+  <div class="page-header">
+    <div>
+      <a routerLink="/sprints" class="back-link">&larr; Back to Sprints</a>
+      <h1 class="page-title">{{ sprint?.name ?? 'Sprint Details' }}</h1>
+      @if (sprint) {
+        <p class="page-subtitle">{{ sprint.projectName }} &middot; {{ sprint.startDate }} to {{ sprint.endDate }}</p>
+      }
+    </div>
+    @if (sprint) {
+      <div class="header-actions">
+        <a [routerLink]="['/sprints', sprint.id, 'kanban']" class="btn btn-primary">Kanban Board</a>
+        <a [routerLink]="['/sprints', sprint.id, 'dashboard']" class="btn btn-outline">Sprint Dashboard</a>
+        @if (canManageSprint) {
+          <button type="button" class="btn btn-outline" (click)="toggleSprintCompletion()">
+            {{ sprint.status === 'ACTIVE' ? 'Complete Sprint' : 'Reopen Sprint' }}
+          </button>
+        }
+      </div>
+    }
+  </div>
+
+  @if (errorMessage) {
+    <div class="alert alert-error mb-3" role="alert">{{ errorMessage }}</div>
+  }
+  @if (successMessage) {
+    <div class="alert alert-success mb-3" role="status">{{ successMessage }}</div>
+  }
+
+  @if (isLoading) {
+    <div class="card"><p>Loading sprint details...</p></div>
+  } @else if (sprint) {
+    <section class="card mb-4">
+      <div class="sprint-summary-row">
+        <div>
+          <strong>Goal:</strong> {{ sprint.goal }}
+        </div>
+        <div class="summary-pills">
+          <span class="pill">Status: {{ sprint.status }}</span>
+          <span class="pill">Tasks: {{ sprint.completedTasks }} / {{ sprint.totalTasks }}</span>
+          <span class="pill">Story Points: {{ sprint.completedStoryPoints }} / {{ sprint.totalStoryPoints }}</span>
+          <span class="pill">Progress: {{ sprint.completionPercentage }}%</span>
+        </div>
+      </div>
+    </section>
+
+    @if (canManageSprint && sprint.status === 'ACTIVE') {
+      <section class="card mb-4">
+        <h2>Add Task to Sprint</h2>
+        <form class="task-form-grid" (ngSubmit)="createTask()">
+          <div class="form-group">
+            <label class="form-label" for="taskTitle">Title</label>
+            <input id="taskTitle" name="taskTitle" type="text" class="form-control"
+                   [(ngModel)]="taskTitle" placeholder="e.g., Implement OAuth callback" maxlength="200" required />
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="taskPriority">Priority</label>
+            <select id="taskPriority" name="taskPriority" class="form-control" [(ngModel)]="taskPriority">
+              @for (p of priorities; track p) {
+                <option [value]="p">{{ p }}</option>
+              }
+            </select>
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="taskPoints">Story Points (1–100)</label>
+            <input id="taskPoints" name="taskPoints" type="number" min="1" max="100" class="form-control"
+                   [(ngModel)]="taskStoryPoints" required />
+          </div>
+
+          <div class="form-group">
+            <label class="form-label" for="taskAssignee">Assign To (Project Member)</label>
+            <select id="taskAssignee" name="taskAssignee" class="form-control" [(ngModel)]="taskAssigneeUserId">
+              <option value="">Unassigned</option>
+              @for (member of eligibleMembers; track member.userId) {
+                <option [value]="member.userId">{{ member.name }} ({{ member.role }})</option>
+              }
+            </select>
+          </div>
+
+          <div class="form-group full-width">
+            <label class="form-label" for="taskDescription">Description</label>
+            <textarea id="taskDescription" name="taskDescription" class="form-control" rows="2"
+                      [(ngModel)]="taskDescription" placeholder="Acceptance criteria and implementation notes"></textarea>
+          </div>
+
+          <div class="full-width">
+            <button type="submit" class="btn btn-primary" [disabled]="isSubmitting">
+              {{ isSubmitting ? 'Adding Task...' : 'Create Task' }}
+            </button>
+          </div>
+        </form>
+      </section>
+    }
+
+    <section class="card">
+      <div class="task-list-header">
+        <h2>Sprint Tasks ({{ filteredTasks.length }})</h2>
+        <div class="task-filters">
+          <select class="form-control" [(ngModel)]="statusFilter" aria-label="Filter by status">
+            <option value="">All Statuses</option>
+            @for (s of statuses; track s) {
+              <option [value]="s">{{ formatStatus(s) }}</option>
+            }
+          </select>
+          <select class="form-control" [(ngModel)]="priorityFilter" aria-label="Filter by priority">
+            <option value="">All Priorities</option>
+            @for (p of priorities; track p) {
+              <option [value]="p">{{ p }}</option>
+            }
+          </select>
+        </div>
+      </div>
+
+      @if (filteredTasks.length === 0) {
+        <p class="text-muted mt-3">No tasks match the current filter.</p>
+      } @else {
+        <div class="task-list mt-3">
+          @for (task of filteredTasks; track task.id) {
+            <article class="task-row">
+              @if (editingTaskId === task.id) {
+                <div class="edit-task-grid">
+                  <input type="text" class="form-control" [(ngModel)]="editTitle" placeholder="Title" />
+                  <select class="form-control" [(ngModel)]="editPriority">
+                    @for (p of priorities; track p) {
+                      <option [value]="p">{{ p }}</option>
+                    }
+                  </select>
+                  <input type="number" min="1" max="100" class="form-control" [(ngModel)]="editStoryPoints" />
+                  <select class="form-control" [(ngModel)]="editAssigneeUserId">
+                    <option value="">Unassigned</option>
+                    @for (member of eligibleMembers; track member.userId) {
+                      <option [value]="member.userId">{{ member.name }}</option>
+                    }
+                  </select>
+                  <textarea class="form-control full-width" rows="2" [(ngModel)]="editDescription"></textarea>
+                  <div class="full-width flex gap-2">
+                    <button type="button" class="btn btn-primary" (click)="saveEdit(task)">Save</button>
+                    <button type="button" class="btn btn-outline" (click)="cancelEdit()">Cancel</button>
+                  </div>
+                </div>
+              } @else {
+                <div class="task-main">
+                  <div class="task-title-line">
+                    <strong>{{ task.title }}</strong>
+                    <span class="priority-badge priority-{{ task.priority.toLowerCase() }}">{{ task.priority }}</span>
+                    <span class="points-badge">{{ task.storyPoints }} pts</span>
+                  </div>
+                  @if (task.description) {
+                    <p class="task-desc">{{ task.description }}</p>
+                  }
+                  <div class="task-meta">
+                    <span>Assignee: <strong>{{ task.assigneeName ?? 'Unassigned' }}</strong></span>
+                    <span>Status: <strong>{{ formatStatus(task.status) }}</strong></span>
+                  </div>
+                </div>
+
+                <div class="task-controls">
+                  @if (canUpdateTaskStatus(task)) {
+                    <select class="form-control status-select" [ngModel]="task.status"
+                            (ngModelChange)="changeStatus(task, $event)" aria-label="Change task status">
+                      @for (s of statuses; track s) {
+                        <option [value]="s">{{ formatStatus(s) }}</option>
+                      }
+                    </select>
+                  }
+                  @if (canManageSprint && sprint.status === 'ACTIVE') {
+                    <button type="button" class="btn btn-outline" (click)="startEdit(task)">Edit</button>
+                  }
+                </div>
+              }
+            </article>
+          }
+        </div>
+      }
+    </section>
+  }
+</div>

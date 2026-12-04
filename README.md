@@ -2,24 +2,34 @@
 
 **Software Delivery Coordination Platform**
 
-NeuroForge Nexus is a modular software delivery coordination platform built with Angular 20, Spring Boot, PostgreSQL, and Keycloak. It provides centralized authentication, PostgreSQL-backed application authorization, employee lifecycle management, and project coordination.
+NeuroForge Nexus is a software delivery coordination platform built around employee management, project coordination, sprint planning, and task tracking.
+
+The application uses Angular 20 for the frontend, Spring Boot with Java 25 for the backend, PostgreSQL for application data, and Keycloak for identity management.
+
+The design separates identity from application authorization. Keycloak handles user authentication and credentials, while the backend uses PostgreSQL to determine application roles, employment status, and access permissions.
+
+The project is developed incrementally through milestones. Milestone 1 established the authentication, employee, employment lifecycle, and project management foundation. Milestone 2 added sprint and task management, Kanban workflows, progress tracking, and asynchronous task events through Apache Kafka.
+
+---
 
 ## Table of Contents
 
 - [Architecture](#architecture)
-- [Prerequisites](#prerequisites)
-- [Project Structure](#project-structure)
+- [Technology Stack](#technology-stack)
+- [Repository Structure](#repository-structure)
 - [Local Development Setup](#local-development-setup)
 - [Authentication and Authorization](#authentication-and-authorization)
-- [Initial Administrator Provisioning](#initial-administrator-provisioning)
+- [Administrator Provisioning and Transfer](#administrator-provisioning-and-transfer)
 - [Employee Management](#employee-management)
 - [Employment Lifecycle](#employment-lifecycle)
-- [Project Coordination](#project-coordination)
+- [Project and Sprint Management](#project-and-sprint-management)
+- [Task Management and Kanban](#task-management-and-kanban)
+- [Kafka Event Processing](#kafka-event-processing)
 - [Database and Persistence](#database-and-persistence)
-- [Validation and Testing](#validation-and-testing)
-- [Environment and Security](#environment-and-security)
-- [Data Persistence and Cleanup](#data-persistence-and-cleanup)
-- [Documentation](#documentation)
+- [Testing and Validation](#testing-and-validation)
+- [Security Considerations](#security-considerations)
+- [Stopping and Resetting the Environment](#stopping-and-resetting-the-environment)
+- [Technical Documentation](#technical-documentation)
 
 ---
 
@@ -33,11 +43,12 @@ NeuroForge Nexus is a modular software delivery coordination platform built with
 | Backend | Java 25, Spring Boot |
 | Database | PostgreSQL 16 |
 | Identity Provider | Keycloak 26.0.7 |
-| Authentication | OpenID Connect (OIDC), Authorization Code Flow with PKCE S256 |
-| Authorization | PostgreSQL-backed application roles and employment status |
+| Authentication | OpenID Connect, Authorization Code Flow with PKCE S256 |
+| Application Authorization | PostgreSQL-backed roles and employment status |
 | API | REST |
 | Persistence | Spring Data JPA, Hibernate |
-| Database Migration | Flyway |
+| Database Migrations | Flyway |
+| Event Broker | Apache Kafka 3.9.0 |
 | Backend Build | Maven 3.9.15+ |
 | Frontend Build | Node.js 22, npm |
 | Local Infrastructure | Docker Compose |
@@ -45,130 +56,164 @@ NeuroForge Nexus is a modular software delivery coordination platform built with
 | Keycloak Email | Custom Brevo EmailSenderProvider |
 | Scheduled Termination Processing | Azure Functions |
 
-### System Architecture
+### System Overview
 
 ```text
                          Browser
                             |
                             v
                     Angular 20 Frontend
-                      localhost:4200
+                     localhost:4200
                             |
-                +-----------+-----------+
-                |                       |
-                | /auth (proxy)         | REST API
-                v                       v
-       Keycloak Identity          Spring Boot API
-       localhost:8082             localhost:8081
-       /auth                           |
-                |                      |
-                | OIDC / JWT           | JWT validation
-                |                      |
-                v                      v
-        Identity Management       PostgreSQL 16
-        Realm: neuroforge-nexus   localhost:5433
-                                       |
-                              +--------+--------+
-                              |                 |
-                              v                 v
-                       Application Data   Keycloak Data
-                       Employee, Roles,   Separate Keycloak
-                       Projects, Audit    Schema
+                 +----------+----------+
+                 |                     |
+                 | /auth               | REST API
+                 |                     |
+                 v                     v
+             Keycloak             Spring Boot
+          localhost:8082         localhost:8081
+                 |                     |
+                 | OIDC / JWT          | JWT validation
+                 |                     |
+                 v                     v
+          Identity Management      Application Logic
+                                        |
+                          +-------------+-------------+
+                          |             |             |
+                          v             v             v
+                      PostgreSQL      Kafka       Brevo API
+                      localhost:5433  :9092       Email
+                          |
+                 +--------+---------+
+                 |                  |
+                 v                  v
+           Application Data    Keycloak Data
+           neuroforge schema   Separate schema
 ```
 
-The browser accesses Keycloak through the Angular development proxy at `http://localhost:4200/auth`. The proxy forwards requests to the Keycloak host port at `http://localhost:8082/auth`.
+The browser accesses Keycloak through the Angular development proxy at `/auth`. The proxy forwards requests to Keycloak on port `8082`.
 
-The Spring Boot backend runs on the host and uses the host-published Keycloak endpoint for JWKS retrieval. Keycloak and PostgreSQL containers communicate over the Docker Compose network.
+The Spring Boot application runs on the host during local development. It uses the host-published Keycloak endpoint for token-related operations and connects to PostgreSQL through port `5433`.
 
-### Responsibility Separation
+The Kafka broker runs as a separate Docker Compose service. The backend publishes task events to it through the transactional outbox workflow.
+
+### Component Responsibilities
 
 | Component | Responsibility |
 |---|---|
-| Angular | User interface, navigation, and authentication initiation |
-| Keycloak | User identities, credentials, OIDC authentication, and token issuance |
-| Spring Boot | Business logic, REST APIs, token validation, application authorization, and validation |
-| PostgreSQL | Application roles, employment status, employee profiles, projects, assignments, and audit records |
-| Brevo | Transactional email delivery for application and Keycloak email workflows |
-| Azure Functions | Scheduled invocation of the secured notice-period termination process |
+| Angular | Application interface, navigation, and authentication initiation |
+| Keycloak | User identities, credentials, authentication, and token issuance |
+| Spring Boot | Business rules, REST APIs, token validation, and application authorization |
+| PostgreSQL | Employee records, roles, employment status, projects, sprints, tasks, and audit data |
+| Kafka | Asynchronous delivery of task-related events |
+| Brevo | Transactional email delivery |
+| Azure Functions | Scheduled invocation of the secured employment termination process |
 
-**Authorization principle:** PostgreSQL is authoritative for application roles and employment status. Keycloak role claims and frontend role selections are not authoritative for application API authorization.
+**Authorization rule:** Keycloak establishes who the user is. PostgreSQL determines what that user is allowed to do within NeuroForge Nexus.
 
-Every protected API request is authenticated, and application authorization is evaluated by the backend against application records.
+A role displayed or selected in the frontend is never sufficient to grant application privileges. The backend makes authorization decisions using application records.
 
-## Prerequisites
+---
 
-Install the following tools before starting local development:
+## Technology Stack
 
-- Docker Desktop using Linux containers
-- JDK 25
-- Maven 3.9.15 or later
-- Node.js 22
-- npm
+The project uses separate tools for separate responsibilities rather than relying on one framework to handle the entire application.
 
-The Azure Function is a separate deployed component. It is not required to run the Angular, Spring Boot, PostgreSQL, and Keycloak local development stack.
+- Angular manages the browser interface and frontend navigation.
+- Spring Boot implements business workflows and exposes REST endpoints.
+- PostgreSQL stores the application's persistent state.
+- Flyway controls database schema changes.
+- Keycloak handles authentication and identity management.
+- Kafka carries task events between backend processing components.
+- Docker Compose provides the local infrastructure.
 
-## Project Structure
+The backend owns the business rules. The frontend presents and interacts with those rules, but it is not the authority for enforcing them.
 
-The following is the high-level repository layout:
+---
+
+## Repository Structure
 
 ```text
 neuroforge-nexus/
 │
-├── backend/                 # Spring Boot backend
-├── frontend/                # Angular 20 frontend
-├── keycloak/                # Realm, bootstrap, theme, and email provider
-├── scripts/                 # Local startup and bootstrap scripts
-├── docs/                    # Technical and milestone documentation
+├── backend/                  # Spring Boot application
+├── frontend/                 # Angular application
+├── keycloak/                 # Realm configuration, bootstrap and theme
+├── scripts/                  # Local startup and bootstrap scripts
+├── docs/
 │   └── milestones/
-│       └── milestone-one/
-│           ├── README.md
-│           ├── ARCHITECTURE.md
-│           ├── SYSTEM_DESIGN_DECISIONS.md
-│           ├── FUNCTIONAL_WORKFLOWS.md
-│           ├── NOTIFICATIONS.md
-│           └── VERIFICATION.md
-├── .vscode/                 # VS Code configuration
-├── .env.example             # Environment variable template
+│       ├── milestone-one/
+│       └── milestone-two/
+│
+├── .vscode/                  # VS Code configuration
+├── .env.example              # Environment variable template
 ├── .gitignore
 ├── docker-compose.yml
 └── README.md
 ```
 
-This is a documentation-oriented overview. Refer to the repository for the complete source tree.
+The README provides the entry point. Detailed architecture decisions, workflows, API contracts, and verification records are maintained under `docs/`.
+
+---
 
 ## Local Development Setup
 
+### Prerequisites
+
+Install the following tools:
+
+- Docker Desktop with Linux containers
+- JDK 25
+- Maven 3.9.15 or later
+- Node.js 22
+- npm
+
+The Azure Function is a separately deployed component. It is not required to run the local application stack.
+
 ### 1. Configure Environment Variables
 
-From the repository root, create a local environment file:
+Open PowerShell at the repository root:
 
 ```powershell
 Copy-Item .env.example .env
 notepad .env
 ```
 
-Replace example values with local development credentials and secrets.
+Replace the example values with your local development credentials.
 
-Important configuration requirements:
+Important settings:
 
-- `POSTGRES_PASSWORD` is used by the PostgreSQL container and by the host-run Spring Boot datasource.
-- `KC_DB_PASSWORD` must match `POSTGRES_PASSWORD` for the current shared PostgreSQL database topology. Keycloak uses its own database schema.
-- `KEYCLOAK_ADMIN_CLIENT_SECRET` must match the confidential backend client's configured secret. The Keycloak bootstrap process configures the client using this value.
-- Configure `INITIAL_ADMIN_EMAIL` and `INITIAL_ADMIN_NAME` for the intended initial application administrator.
-- Configure `ADMIN_TRANSFER_ENCRYPTION_KEY` with a base64-encoded 32-byte key for administrator-transfer invitation URL encryption.
-- Configure Brevo credentials and sender details if email delivery is to be tested.
+| Variable | Purpose |
+|---|---|
+| `POSTGRES_PASSWORD` | PostgreSQL password used by the container and backend |
+| `KC_DB_PASSWORD` | Keycloak database password; must match `POSTGRES_PASSWORD` in the current topology |
+| `KEYCLOAK_ADMIN_PASSWORD` | Local Keycloak infrastructure administrator password |
+| `KEYCLOAK_ADMIN_CLIENT_SECRET` | Confidential backend client's secret |
+| `INITIAL_ADMIN_EMAIL` | Email of the initial application administrator |
+| `INITIAL_ADMIN_NAME` | Display name of the initial administrator |
+| `ADMIN_TRANSFER_ENCRYPTION_KEY` | Base64-encoded 32-byte key used for administrator-transfer invitation encryption |
+| `BREVO_API_KEY` | Brevo API key, if email delivery is being tested |
 
-Do not commit `.env` or place real credentials in documentation, source code, or version control.
+For Milestone 2, the following variables configure Kafka:
 
-### 2. Start Infrastructure
+| Variable | Purpose |
+|---|---|
+| `KAFKA_PORT` | Host port exposed by the Kafka broker |
+| `KAFKA_BOOTSTRAP_SERVERS` | Broker address used by the backend |
+| `KAFKA_TASK_EVENTS_ENABLED` | Enables or disables task-event publishing |
+| `KAFKA_TASK_EVENTS_TOPIC` | Task-event topic name |
 
-From the repository root, build and start the Docker Compose infrastructure:
+Do not commit `.env` or place actual credentials in source code or documentation.
+
+### 2. Start Docker Infrastructure
+
+From the repository root:
 
 ```powershell
 docker compose up -d --build
 ```
 
-Check the container status:
+Check the running services:
 
 ```powershell
 docker compose ps
@@ -177,29 +222,29 @@ docker compose ps
 The local infrastructure includes:
 
 - PostgreSQL 16 with persistent storage.
-- Keycloak 26.0.7 using the configured `/auth` relative path.
-- The `neuroforge-nexus` realm import configuration.
-- The public Angular OIDC client.
-- The confidential backend service client.
-- The Keycloak-side bootstrap service.
-- The custom Keycloak email-sender provider image.
+- Keycloak 26.0.7 using the `/auth` relative path.
+- Keycloak realm and client configuration.
+- The Keycloak bootstrap service.
+- The custom Keycloak email provider.
+- Apache Kafka for Milestone 2 task events.
 
-Check the Keycloak OIDC discovery endpoint:
+Check the Keycloak discovery endpoint:
 
 ```powershell
 curl.exe --fail http://localhost:8082/auth/realms/neuroforge-nexus/.well-known/openid-configuration
 ```
 
-The expected local Keycloak URLs are:
+Expected local service addresses:
 
-| Purpose | URL |
+| Purpose | Address |
 |---|---|
-| Browser-facing Keycloak base | `http://localhost:4200/auth` |
-| Direct host Keycloak base | `http://localhost:8082/auth` |
-| Docker-network Keycloak base | `http://keycloak:8080/auth` |
-| Realm discovery via host port | `http://localhost:8082/auth/realms/neuroforge-nexus/.well-known/openid-configuration` |
-
-The browser-facing URL is routed through the Angular development proxy. The direct host URL is useful for host-run backend operations and diagnostics. The Docker-network URL is only for containers on the Compose network.
+| Angular application | `http://localhost:4200` |
+| Spring Boot API | `http://localhost:8081` |
+| Keycloak through Angular proxy | `http://localhost:4200/auth` |
+| Keycloak direct host endpoint | `http://localhost:8082/auth` |
+| Keycloak from Compose network | `http://keycloak:8080/auth` |
+| PostgreSQL | `localhost:5433` |
+| Kafka | `localhost:9092` |
 
 ### 3. Start the Backend
 
@@ -209,9 +254,9 @@ Open a separate PowerShell terminal at the repository root:
 .\scripts\start-backend.ps1
 ```
 
-Use this script for local startup. It loads the root `.env` into the process environment and runs the initial administrator bootstrap preparation before starting the Spring Boot application. Maven does not load `.env` by itself.
+The startup script loads the root `.env` into the process environment and performs the initial administrator bootstrap preparation before starting Spring Boot.
 
-The backend uses the shared `POSTGRES_*` settings for its datasource. Flyway and JPA therefore connect using the same configured database credentials.
+Maven does not automatically load `.env`. Use the supplied script for the intended local startup workflow.
 
 The backend listens on:
 
@@ -219,17 +264,17 @@ The backend listens on:
 http://localhost:8081
 ```
 
-Flyway applies pending application database migrations during backend startup.
+Flyway applies pending application database migrations during startup. Hibernate validates the database schema against the application's entity mappings.
 
 ### 4. Start the Frontend
 
-Open another PowerShell terminal at the repository root:
+Open another PowerShell terminal:
 
 ```powershell
 .\scripts\start-frontend.ps1
 ```
 
-For a fresh frontend dependency installation, run this once from the `frontend` directory:
+For a fresh dependency installation, run:
 
 ```powershell
 Set-Location frontend
@@ -237,28 +282,25 @@ npm ci
 Set-Location ..
 ```
 
-The Angular application listens on:
+Open:
 
 ```text
 http://localhost:4200
 ```
 
-Open the application in a browser:
+### 5. Useful Local Endpoints
 
-`http://localhost:4200`
-
-### 5. Local Service Endpoints
-
-| Component | Endpoint |
+| Service | Endpoint |
 |---|---|
-| Angular Frontend | `http://localhost:4200` |
-| Spring Boot API | `http://localhost:8081` |
-| Keycloak direct host endpoint | `http://localhost:8082/auth` |
-| Keycloak browser-facing endpoint | `http://localhost:4200/auth` |
-| PostgreSQL | `localhost:5433` |
-| OIDC discovery | `http://localhost:8082/auth/realms/neuroforge-nexus/.well-known/openid-configuration` |
-| Swagger UI | `http://localhost:8081/swagger-ui/index.html` (if enabled by the backend configuration) |
+| Angular | `http://localhost:4200` |
+| Backend API | `http://localhost:8081` |
+| Swagger UI | `http://localhost:8081/swagger-ui/index.html` |
 | Backend health | `http://localhost:8081/actuator/health` |
+| Keycloak discovery | `http://localhost:8082/auth/realms/neuroforge-nexus/.well-known/openid-configuration` |
+
+Swagger UI is available when enabled by the backend configuration.
+
+---
 
 ## Authentication and Authorization
 
@@ -268,33 +310,35 @@ The Angular application uses OpenID Connect Authorization Code Flow with PKCE S2
 
 ```text
 User
- |
- v
+  |
+  v
 Angular Application
- |
- v
+  |
+  v
 Keycloak Hosted Login
- |
- v
+  |
+  v
 Authorization Code + PKCE
- |
- v
+  |
+  v
 Angular Receives Tokens
- |
- v
+  |
+  v
 Spring Boot API Request
- |
- v
-JWT Signature / Issuer / Audience Validation
- |
- v
+  |
+  v
+JWT Signature, Issuer and Audience Validation
+  |
+  v
 PostgreSQL Application Authorization
- |
- v
+  |
+  v
 Authorized API Response
 ```
 
-Angular redirects the user to Keycloak for authentication. Password entry and credential verification take place through Keycloak's hosted authentication interface. The frontend does not send user passwords to Spring Boot.
+The user enters credentials on Keycloak's hosted login page. Angular redirects the browser to Keycloak and receives the authentication result through the OIDC flow.
+
+The frontend does not send user passwords to the Spring Boot backend.
 
 ### Keycloak Clients
 
@@ -303,95 +347,108 @@ Angular redirects the user to Keycloak for authentication. Password entry and cr
 | `neuroforge-client` | Public | Angular browser authentication |
 | `neuroforge-backend` | Confidential | Backend-to-Keycloak identity management |
 
-The frontend client uses Authorization Code Flow with PKCE S256. Implicit Flow and Direct Access Grants must remain disabled.
+The public client uses Authorization Code Flow with PKCE S256.
 
-The confidential backend client uses service-account authentication for permitted Keycloak administration operations. Its client secret must remain server-side.
+Implicit Flow and Direct Access Grants must remain disabled.
 
-### Token Validation
+The confidential backend client uses service-account authentication for permitted identity-management operations. Its secret must remain on the server side.
 
-The backend validates access tokens, including:
+### JWT Validation
+
+The backend validates access tokens before processing protected API requests.
+
+Validation includes:
 
 - JWT signature.
 - Expected issuer.
-- Token time claims, including expiration.
+- Token expiration and relevant time claims.
 - Required identity claims.
 - Expected API audience: `neuroforge-api`.
 
-The `azp` claim is not a replacement for validating the `aud` claim.
+The `azp` claim does not replace audience validation.
 
-The local configuration expects the issuer:
+The local issuer is:
 
 ```text
 http://localhost:4200/auth/realms/neuroforge-nexus
 ```
 
-and the host-reachable JWKS endpoint:
+The host-reachable JWKS endpoint is:
 
 ```text
 http://localhost:8082/auth/realms/neuroforge-nexus/protocol/openid-connect/certs
 ```
 
-The actual discovery document and issued token claims should be checked against a running local environment when validating configuration changes.
+The issuer in the token must match the configured issuer. When changing Keycloak URL settings, check the actual discovery document and issued token claims rather than relying only on the configuration file.
 
 ### Application Authorization
 
-- Keycloak authenticates user identities and manages credentials.
+Authentication and authorization are deliberately separate.
+
+- Keycloak authenticates identities.
 - Spring Boot validates access tokens.
-- PostgreSQL provides the authoritative application role and employment status.
-- Application permissions are evaluated by the backend for protected operations.
-- Keycloak role claims are not authoritative for application authorization.
-- A role selected in the login interface is only a requested role and cannot grant privileges.
-- Employees can authenticate using their registered email or Employee ID, according to the application's login behavior.
-- Existing Employee IDs are preserved through role changes.
+- PostgreSQL stores application roles and employment status.
+- Backend services evaluate permissions for protected operations.
+- Frontend role selections do not grant privileges.
 
-For example, selecting `ADMIN` in the login interface does not grant administrator access to an employee whose PostgreSQL application role is `DEVELOPER`.
+For example, selecting `ADMIN` on a login interface does not make a developer an administrator. The backend checks the user's actual application role in PostgreSQL.
 
-## Initial Administrator Provisioning
+Employee IDs also remain stable across role changes. An Employee ID prefix is not an authorization mechanism.
 
-The first application administrator is provisioned through a controlled bootstrap workflow. It is not public self-registration.
+---
 
-The Spring Boot initial administrator bootstrap is distinct from the Keycloak master-realm infrastructure administrator and from the separate Keycloak container bootstrap service.
+## Administrator Provisioning and Transfer
 
-### Configuration
+### Initial Administrator
 
-Configure:
+The initial application administrator is established through a controlled bootstrap process, not public self-registration.
 
-- `INITIAL_ADMIN_EMAIL`: email address of the intended initial application administrator.
-- `INITIAL_ADMIN_NAME`: display name for a newly created identity.
-- `INITIAL_ADMIN_EXISTING_KEYCLOAK_SUBJECT`: optional exact Keycloak subject to adopt an explicitly approved existing identity.
+This administrator is different from:
 
-### Bootstrap Workflow
+- The Keycloak master-realm infrastructure administrator.
+- The Keycloak container bootstrap service account.
+- Ordinary employee accounts.
 
-The initial administrator workflow:
+Configure the following variables:
 
-1. Reads the configured initial administrator details.
-2. Checks the application registration state to avoid creating duplicate initial administrators.
-3. If an existing Keycloak identity is to be adopted, validates the explicitly configured subject and the identity's expected email and enabled state.
-4. Otherwise, creates a new Keycloak identity and configures a Keycloak-hosted `UPDATE_PASSWORD` action.
+```dotenv
+INITIAL_ADMIN_EMAIL=admin@example.com
+INITIAL_ADMIN_NAME=Initial Administrator
+INITIAL_ADMIN_EXISTING_KEYCLOAK_SUBJECT=
+```
+
+The bootstrap process:
+
+1. Reads the configured administrator details.
+2. Checks the application registration state to prevent duplicate initial administrators.
+3. If an existing Keycloak identity is explicitly selected for adoption, validates its subject, email, and enabled state.
+4. Otherwise, creates the Keycloak identity and configures the hosted password setup action.
 5. Creates or completes the application administrator record with the `ADMIN` role and `ACTIVE` employment status.
 6. Records the bootstrap state and relevant audit information.
 
-For a newly created identity, the administrator completes password setup through Keycloak. When an explicitly approved existing identity is adopted, its existing password is not reset by the adoption workflow.
+For a newly created identity, the administrator completes password setup through Keycloak. Adopting an existing identity does not automatically reset its password.
 
-The bootstrap is designed to be idempotent. Do not manually repeat or reset completed bootstrap state without understanding the registration record and current application administrator.
+The bootstrap is designed to be idempotent. Do not manually repeat or reset completed bootstrap state without checking the existing registration record and administrator account.
 
-The local startup script `scripts/start-backend.ps1` invokes the initial administrator bootstrap preparation before starting the backend. The separate Compose service `keycloak-bootstrap` configures Keycloak-side clients and related identity-provider settings; it does not replace the application administrator bootstrap.
-
-The Keycloak master-realm bootstrap administrator configured through `KEYCLOAK_ADMIN` is an infrastructure operator account. It is separate from the NeuroForge application administrator.
+The `scripts/start-backend.ps1` script prepares the initial application administrator. The separate Compose `keycloak-bootstrap` service configures Keycloak-side clients and identity-provider settings. They perform different jobs.
 
 ### Administrator Transfer
 
-After initial setup, administrator access changes use the separate **Transfer Admin Access** workflow.
+After initial setup, administrator access is transferred through the dedicated **Transfer Admin Access** workflow.
 
-- The current administrator initiates a transfer invitation for the intended recipient's email address.
-- The recipient may be a new person who does not yet have an employee account.
-- The recipient must complete the protected `/register-admin?transferToken=...` invitation-acceptance workflow.
-- The invitation is validated before administrator access is transferred.
-- The current administrator remains active while the transfer is pending.
-- On successful transfer, the recipient receives the application administrator role and the previous administrator is moved to the `DEVELOPER` role according to the implemented transfer transaction.
-- The current administrator cannot terminate themselves while they still hold administrator responsibility.
+The process is separate from ordinary employee provisioning.
 
-Set `ADMIN_TRANSFER_ENCRYPTION_KEY` in `.env` to a unique base64-encoded 32-byte key. Generate a value in PowerShell with:
+- The current administrator initiates an invitation using the recipient's email address.
+- The recipient does not need to have an existing employee account.
+- The recipient must complete the protected `/register-admin?transferToken=...` invitation workflow.
+- The invitation is validated before administrator access changes.
+- The current administrator remains active while the invitation is pending.
+- Once the transfer succeeds, the recipient receives the `ADMIN` role and the previous administrator moves to the `DEVELOPER` role.
+- The administrator cannot terminate themselves while they still hold administrator responsibility.
+
+The encryption key must be a unique base64-encoded value representing exactly 32 bytes.
+
+Generate a local key using PowerShell:
 
 ```powershell
 $bytes = New-Object byte[] 32
@@ -401,139 +458,336 @@ $rng.GetBytes($bytes)
 $rng.Dispose()
 ```
 
-Keep the key stable across application restarts and while invitation emails are pending retries. It is used to encrypt bearer invitation URLs stored in the email outbox.
+Keep the key stable while encrypted invitations may still need to be processed. It is used to encrypt invitation URLs stored in the email outbox.
 
 ### Security Restrictions
 
-- Public Keycloak user registration must remain disabled.
+- Public Keycloak registration must remain disabled.
 - Direct Access Grants must remain disabled.
-- Initial administrator bootstrap is not a general-purpose registration mechanism.
-- `/register-admin` must only accept a valid administrator-transfer invitation.
-- Do not expose Keycloak confidential client secrets to the frontend.
-- Do not send user passwords through Spring Boot.
+- Initial administrator bootstrap must not become a general registration mechanism.
+- `/register-admin` must only accept valid administrator-transfer invitations.
+- Confidential client secrets must never reach the frontend.
+- User passwords must not be sent through Spring Boot.
+
+---
 
 ## Employee Management
 
-Administrators provision employees through the Employee Management module.
-
-### Employee Provisioning
+Employee accounts are provisioned by administrators through the Employee Management module.
 
 The provisioning workflow:
 
-1. Accepts employee profile information.
-2. Requires the administrator to verify email ownership before provisioning.
-3. Creates the corresponding Keycloak identity through the confidential backend service client.
-4. Creates the application employee record in PostgreSQL.
-5. Assigns the selected application role.
-6. Maintains the employee's employment status.
+1. The administrator enters the employee's profile information.
+2. The administrator verifies ownership of the email address before provisioning.
+3. The backend creates the corresponding Keycloak identity through its confidential service client.
+4. The application creates the employee record in PostgreSQL.
+5. The selected application role is assigned.
+6. Employment status is maintained by the application.
 
-The application generates a unique Employee ID for each employee.
+Each employee receives a unique Employee ID.
 
-Employee IDs remain stable when roles change. The role prefix in an existing ID is not an authorization claim. Ordinary employee provisioning and role changes cannot grant `ADMIN`; administrator access uses the separate transfer workflow.
+Employee IDs remain unchanged when application roles change. Ordinary provisioning and role changes cannot grant `ADMIN`; administrator access is handled through the separate transfer workflow.
 
 ### Employee Credentials
 
-Employee credentials are managed by Keycloak.
+Keycloak manages employee credentials.
 
-- An administrator provisions the employee account.
-- A Keycloak-hosted password setup email is sent only after an administrator explicitly selects **Send Password Setup**.
+- The administrator provisions the account.
+- A password setup email is sent only when the administrator explicitly selects **Send Password Setup**.
 - The employee sets their password through Keycloak.
 - The application never receives the employee's password.
 - **Resend Setup Link** reissues the setup action; it does not independently change an existing password.
-- Employee provisioning does not require Keycloak `VERIFY_EMAIL`, because the administrator verifies email ownership before provisioning.
-- A forced first-login password change is not required by the current employee provisioning policy.
-- Forgot-password is a separate Keycloak password-reset workflow.
+- Keycloak `VERIFY_EMAIL` is not required for provisioned employees because the administrator verifies email ownership before provisioning.
+- A forced first-login password change is not part of the current employee provisioning policy.
+- Forgot-password is handled through Keycloak's separate password-reset workflow.
 
-The Keycloak Brevo EmailSenderProvider handles Keycloak-generated password setup and recovery messages. Employee lifecycle notifications and administrator-transfer invitations use the Spring application email service and Brevo Transactional Email API. These are separate delivery paths; SMTP is not used.
+There are two email delivery paths:
 
-For an existing Keycloak realm, the Keycloak bootstrap process can be run to reconcile the configured required-action and password-policy settings:
+| Email type | Delivery path |
+|---|---|
+| Keycloak password setup and recovery | Custom Keycloak Brevo EmailSenderProvider |
+| Application notifications and administrator-transfer invitations | Spring Boot email service and Brevo Transactional Email API |
+
+These paths are separate. SMTP is not used.
+
+To rerun the Keycloak bootstrap service when reconciling configuration in an existing realm:
 
 ```powershell
 docker compose run --rm keycloak-bootstrap
 ```
 
-Do not delete the PostgreSQL volume to apply realm configuration changes.
+Do not delete the PostgreSQL volume simply to apply realm configuration changes.
+
+---
 
 ## Employment Lifecycle
 
-Supported employment transitions:
+Employment status is stored in PostgreSQL and follows this lifecycle:
 
 ```text
 ACTIVE
-   |
-   v
+  |
+  v
 IN_NOTICE_PERIOD
-   |
-   v
+  |
+  v
 TERMINATED
 ```
 
-Key lifecycle rules:
+### Resignation Workflow
 
-- Employment status is maintained in PostgreSQL.
-- Employee records and audit history are retained.
-- Employees submit resignation requests.
-- An administrator can approve or deny a resignation request.
-- Approval starts the notice-period process.
-- Denial requires an internal rejection reason, leaves the employee `ACTIVE`, and starts a three-month cooldown.
-- The internal rejection reason is not included in employee-facing email.
-- Administrator accounts remain `ACTIVE` while they hold administrator responsibility. Administrator access must be transferred before the former administrator can leave that role.
-- The expected last day uses configurable `NOTICE_PERIOD_DAYS` calendar days in `Asia/Kolkata`, defaulting to 90 days.
-- A scheduled Azure Function is configured to invoke the secured backend termination process daily at midnight IST.
-- The Function App uses its configured Keycloak client credentials and the secured termination API endpoint.
-- Termination queues Keycloak account deactivation and revokes existing sessions.
-- Lifecycle email delivery is asynchronous and retryable.
-- Employee records are not deleted when employment ends.
+Employees submit resignation requests. An administrator can approve or deny them.
 
-The Azure Function is a separately deployed component. Its schedule and environment settings must be configured in the Azure Function App. The existence of the configuration does not, by itself, establish that a deployed timer has executed successfully.
+**Approval:**
 
-Relevant Function App settings include:
+- Starts the notice-period process.
+- Moves the employee into `IN_NOTICE_PERIOD`.
+- Establishes the expected last working day.
+
+**Denial:**
+
+- Requires a mandatory internal rejection reason.
+- Keeps the employee `ACTIVE`.
+- Starts a three-month cooldown before another resignation request.
+- Keeps the internal rejection reason out of employee-facing email.
+
+Administrator accounts must remain `ACTIVE` while they hold administrator responsibility. Administrator access must be transferred before the former administrator can leave that role.
+
+### Notice Period and Termination
+
+The notice period is configurable through:
+
+```dotenv
+NOTICE_PERIOD_DAYS=90
+```
+
+The expected last day is calculated using calendar days in the `Asia/Kolkata` time zone.
+
+A separately deployed Azure Function is configured to invoke the secured backend termination process daily at midnight IST.
+
+The termination workflow:
+
+- Checks eligible employees whose notice period has ended.
+- Queues Keycloak account deactivation.
+- Revokes existing Keycloak sessions.
+- Retains employee records and audit history.
+- Uses asynchronous, retryable email delivery for lifecycle notifications.
+
+The Azure Function is not part of the local Docker Compose application stack. Its schedule and runtime configuration must be maintained in the deployed Function App.
+
+Relevant settings include:
 
 - `KEYCLOAK_BASE_URL`
 - `KEYCLOAK_REALM`
-- `KEYCLOAK_CLIENT_ID` (configured for the notice scheduler client)
+- `KEYCLOAK_CLIENT_ID`
 - `KEYCLOAK_CLIENT_SECRET`
 - `NOTICE_TERMINATION_API_URL`
 - `NOTICE_TERMINATION_CRON`
 
-The Function App also requires its Azure Functions runtime and storage configuration. Keep production credentials in Azure Key Vault or an equivalent secret store, and ensure the Function App can reach Keycloak and the backend over the required network paths.
+The Function App also requires its Azure Functions runtime and storage configuration. Production secrets should be stored in Azure Key Vault or an equivalent secret-management service.
 
-## Project Coordination
+A configured schedule does not, by itself, prove that a deployed function has executed successfully.
 
-The project coordination module supports project and membership management.
+---
+
+## Project and Sprint Management
+
+The project coordination module maintains projects, project ownership, and team membership.
+
+Project-related rules include:
 
 - Administrators and authorized project managers can create and manage projects according to their permissions.
 - Project managers can manage projects they own.
 - Employees can be assigned to projects.
 - Project membership maintains its own active and ended history.
-- Project assignments do not change an employee's employment status.
-- Access to project resources is checked by the backend.
+- Project assignment does not change employment status.
+- Backend authorization checks apply to project operations.
+
+Milestone 2 extends project coordination with sprint planning.
+
+### Sprint Management
+
+A sprint belongs to an existing project.
+
+Authorized users can:
+
+- Create sprints with a name, goal, and date range.
+- View sprints belonging to a project.
+- View active and completed sprints.
+- Open individual sprint details.
+- Update permitted sprint information.
+- Complete a sprint.
+
+Sprint data is stored in PostgreSQL. Sprint completion and task progress are handled through backend business rules rather than frontend-only state.
+
+---
+
+## Task Management and Kanban
+
+Tasks are created within a sprint and assigned to eligible project-team members.
+
+Each task supports:
+
+- Title and description.
+- Assignee.
+- Priority: `LOW`, `MEDIUM`, `HIGH`, or `CRITICAL`.
+- Story-point estimate from 1 to 100.
+- Current status.
+- Status transition history.
+
+The Kanban board presents three columns:
+
+```text
++-------------+-------------+-------------+
+|    TO DO    | IN PROGRESS |    DONE     |
++-------------+-------------+-------------+
+|             |             |             |
+|    Tasks    |    Tasks    |    Tasks    |
+|             |             |             |
++-------------+-------------+-------------+
+```
+
+Users can move tasks between columns using drag-and-drop or the accessible status-selection controls.
+
+Status changes are persisted through the backend API. The application records task status history, which is also used by sprint progress reporting.
+
+### My Tasks
+
+The My Tasks view lists tasks assigned to the authenticated employee.
+
+The backend identifies the current user from the authenticated request. It does not rely on a client-supplied user ID to decide whose tasks should be displayed.
+
+### Sprint Dashboard
+
+The sprint dashboard provides information about:
+
+- Total tasks.
+- Tasks by status.
+- Story-point totals.
+- Completed story points.
+- Completion percentage.
+- Sprint velocity.
+- Completed sprint count.
+- Burndown based on task status history.
+
+The dashboard derives its metrics from persisted sprint and task data. It does not treat a frontend counter as the source of truth.
+
+---
+
+## Kafka Event Processing
+
+Milestone 2 introduces Apache Kafka for asynchronous task-event delivery.
+
+The application uses a transactional outbox pattern rather than publishing directly to Kafka as part of the task request.
+
+### Why an Outbox?
+
+A task update and its corresponding event must not become inconsistent.
+
+For example, if the database successfully saves a task but Kafka is temporarily unavailable, the event still needs to be delivered later.
+
+The outbox approach addresses this by recording the event in PostgreSQL within the same database transaction as the task mutation.
+
+### Event Flow
+
+```text
+Task API Request
+       |
+       v
+Task Service
+       |
+       v
+Database Transaction
+       |
+       +--------------------+
+       |                    |
+       v                    v
+   Update Task         Insert Outbox Event
+       |                    |
+       +----------+---------+
+                  |
+                  v
+             Transaction
+               Commits
+                  |
+                  v
+          Outbox Worker
+                  |
+                  v
+             Kafka Broker
+                  |
+                  v
+       neuroforge.task.events
+```
+
+The outbox worker periodically checks for pending events, claims them for processing, and publishes them to Kafka.
+
+The event types include:
+
+- `TaskCreated`
+- `TaskUpdated`
+- `TaskCompleted`
+
+The worker maintains delivery state and handles retry and failure conditions using the configured attempt limits and cooldown periods.
+
+### Local Kafka Configuration
+
+The local Compose setup uses Apache Kafka 3.9.0 in KRaft mode.
+
+The default broker address is:
+
+```text
+localhost:9092
+```
+
+The task-event topic is:
+
+```text
+neuroforge.task.events
+```
+
+Kafka is used for asynchronous event delivery. It does not replace the REST API or PostgreSQL as the source of truth for task state.
+
+The frontend reads application state through backend APIs. Kafka is the event transport behind the backend, not a direct browser-to-broker synchronization mechanism.
+
+---
 
 ## Database and Persistence
 
-PostgreSQL stores application data and Keycloak identity-provider data in separate schemas within the configured database.
+PostgreSQL stores the application data and Keycloak identity-provider data in separate schemas within the configured database.
 
-Application data includes:
+The application schema contains records such as:
 
-- Employee records and profiles.
-- Application roles.
-- Employment status.
-- Resignation requests and lifecycle records.
-- Project information.
-- Project assignments.
-- Audit records.
+- Employee profiles and application roles.
+- Employment status and resignation requests.
+- Lifecycle and audit records.
+- Project information and project memberships.
+- Sprint and task records.
+- Task status history.
+- Kafka outbox events.
+- Email outbox records.
 - Initial administrator registration state.
-- Email outbox and related delivery state.
 
-Keycloak stores its identity-provider data in its own schema.
+Keycloak maintains its own identity-provider data in a separate schema.
 
-Flyway manages application database migrations. Spring Data JPA and Hibernate provide application persistence operations.
+### Database Migrations
 
-The PostgreSQL Docker volume preserves local data when containers are stopped or recreated without deleting the volume.
+Flyway manages application schema changes.
 
-## Validation and Testing
+The migration history is incremental:
 
-Run these commands from the repository root unless otherwise specified.
+- Earlier migrations establish the Milestone 1 application foundation.
+- `V8__milestone2_sprint_task_kafka.sql` adds the Milestone 2 sprint, task, status-history, and Kafka outbox tables.
+
+Hibernate is configured to validate the schema rather than automatically modify it.
+
+The PostgreSQL Docker volume preserves data when containers are stopped or recreated without removing the volume.
+
+---
+
+## Testing and Validation
+
+Run commands from the repository root unless stated otherwise.
 
 ### Backend Tests
 
@@ -557,7 +811,7 @@ From the `frontend` directory:
 npm run build
 ```
 
-### Docker Compose Configuration Validation
+### Docker Compose Validation
 
 From the repository root:
 
@@ -577,56 +831,72 @@ Invoke-RestMethod http://localhost:8081/actuator/health
 curl.exe --fail http://localhost:8082/auth/realms/neuroforge-nexus/.well-known/openid-configuration
 ```
 
-A successful configuration check or build does not replace end-to-end verification of authentication, authorization, email delivery, or scheduled Azure processing. Record observed runtime results in the milestone verification documentation.
+A successful build or automated test run is not the same as a successful live integration test.
 
-## Environment and Security
+Authentication, authorization, database migrations, email delivery, Kafka publishing, and scheduled Azure processing should be verified in their respective runtime environments. Observed results and outstanding checks belong in the milestone verification documents.
 
-- Use environment variables for secrets and deployment-specific configuration.
-- Never commit `.env` files containing real credentials.
-- Keep the Keycloak backend client confidential.
-- Do not enable unrestricted Keycloak service-account permissions.
-- Keep public registration and Direct Access Grants disabled.
-- Validate JWT signatures, issuer, expiration, and audience on the backend.
-- Evaluate application roles and employment status from PostgreSQL.
+---
+
+## Security Considerations
+
+The following rules are part of the application's design:
+
+- Keep `.env` and real credentials out of version control.
+- Keep confidential Keycloak client secrets on the backend.
+- Do not enable public Keycloak registration or Direct Access Grants.
+- Use Authorization Code Flow with PKCE S256 for browser authentication.
+- Validate JWT signature, issuer, expiration, and audience.
+- Use PostgreSQL as the authority for application roles and employment status.
 - Do not trust frontend role selections for authorization.
-- Use HTTPS and secure hostname configuration in production.
-- Configure persistent storage and backups for PostgreSQL.
-- Configure Brevo API credentials and verified sender identities before relying on email delivery.
+- Apply backend authorization checks to protected resources and operations.
+- Keep administrator provisioning separate from ordinary employee provisioning.
+- Preserve administrator-transfer validation.
+- Use HTTPS and appropriate hostname configuration in production.
+- Configure persistent database storage and backups.
 - Store production secrets in Azure Key Vault or an equivalent secret store.
-- Replace all development credentials and local URLs before deployment.
+- Configure Brevo credentials and verified sender identities before relying on email delivery.
 
-## Data Persistence and Cleanup
+---
 
-Stop local containers without deleting persisted data:
+## Stopping and Resetting the Environment
+
+To stop the local services without deleting persistent data:
 
 ```powershell
 docker compose down
 ```
 
-This stops and removes the Compose containers and network while preserving the PostgreSQL volume.
+This removes the Compose containers and network but preserves the PostgreSQL volume.
 
-**Warning:** The following command removes the Compose volumes, including persisted application and Keycloak database data:
+To remove the Compose volumes as well:
 
 ```powershell
 docker compose down -v
 ```
 
-Do not use this command unless a complete local environment reset is explicitly intended.
+**Warning:** This removes persisted PostgreSQL data, including application and Keycloak data.
 
-## Documentation
+Use the second command only when a complete local environment reset is intended.
 
-Technical and milestone documentation is maintained under `docs/`.
+---
 
-| Document | Description |
+## Technical Documentation
+
+Detailed implementation and design documentation is maintained under `docs/`.
+
+| Document | Purpose |
 |---|---|
-| `docs/DEVELOPMENT_ENVIRONMENT.md` | Local development environment, infrastructure, and startup |
-| `docs/KEYCLOAK_CONFIGURATION.md` | Keycloak realm, clients, authentication, and integration configuration |
-| `docs/milestones/milestone-one/README.md` | Milestone-one overview |
-| `docs/milestones/milestone-one/ARCHITECTURE.md` | Milestone-one architecture |
-| `docs/milestones/milestone-one/SYSTEM_DESIGN_DECISIONS.md` | Recorded system design decisions |
+| `docs/DEVELOPMENT_ENVIRONMENT.md` | Local environment and startup instructions |
+| `docs/KEYCLOAK_CONFIGURATION.md` | Keycloak realm, clients, and integration |
+| `docs/milestones/milestone-one/README.md` | Milestone 1 overview |
+| `docs/milestones/milestone-one/ARCHITECTURE.md` | Milestone 1 architecture |
+| `docs/milestones/milestone-one/SYSTEM_DESIGN_DECISIONS.md` | Recorded design decisions |
 | `docs/milestones/milestone-one/FUNCTIONAL_WORKFLOWS.md` | Functional workflows and business rules |
-| `docs/milestones/milestone-one/NOTIFICATIONS.md` | Notification and email workflows |
-| `docs/milestones/milestone-one/VERIFICATION.md` | Runtime verification results and untested items |
+| `docs/milestones/milestone-one/NOTIFICATIONS.md` | Email and notification workflows |
+| `docs/milestones/milestone-one/VERIFICATION.md` | Runtime verification records |
+| `docs/milestones/milestone-two/README.md` | Milestone 2 overview |
+| `docs/milestones/milestone-two/ARCHITECTURE.md` | Sprint, task, permissions, and Kafka architecture |
+| `docs/milestones/milestone-two/API_AND_DATABASE.md` | API contracts and database schema |
 
 ---
 

@@ -1,0 +1,141 @@
+<div class="page-container">
+  <div class="page-header">
+    <div>
+      <h1 class="page-title">Sprint Management</h1>
+      <p class="page-subtitle">Plan sprints, track task progress, and open Kanban boards or dashboards.</p>
+    </div>
+    <div class="filter-box">
+      <label class="form-label" for="projectFilter">Filter by Project</label>
+      <select id="projectFilter" class="form-control" [(ngModel)]="selectedProjectId">
+        <option [ngValue]="null">All Accessible Projects</option>
+        @for (project of projects; track project.id) {
+          <option [ngValue]="project.id">{{ project.name }} ({{ project.status }})</option>
+        }
+      </select>
+    </div>
+  </div>
+
+  @if (errorMessage) {
+    <div class="alert alert-error mb-3" role="alert">{{ errorMessage }}</div>
+  }
+  @if (successMessage) {
+    <div class="alert alert-success mb-3" role="status">{{ successMessage }}</div>
+  }
+
+  @if (canManageSprints) {
+    <section class="card mb-4">
+      <h2>Create Sprint</h2>
+      <form class="sprint-form-grid" (ngSubmit)="createSprint()">
+        <div class="form-group">
+          <label class="form-label" for="createProject">Project</label>
+          <select id="createProject" name="createProject" class="form-control" [(ngModel)]="createProjectId" required>
+            <option [ngValue]="null" disabled>Select active project</option>
+            @for (project of activeProjects; track project.id) {
+              <option [ngValue]="project.id">{{ project.name }}</option>
+            }
+          </select>
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="sprintName">Sprint Name</label>
+          <input id="sprintName" name="sprintName" type="text" class="form-control"
+                 [(ngModel)]="sprintName" placeholder="e.g., Sprint 1 - Core Delivery" maxlength="200" required />
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="startDate">Start Date</label>
+          <input id="startDate" name="startDate" type="date" class="form-control"
+                 [(ngModel)]="startDate" required />
+        </div>
+
+        <div class="form-group">
+          <label class="form-label" for="endDate">End Date</label>
+          <input id="endDate" name="endDate" type="date" class="form-control"
+                 [(ngModel)]="endDate" required />
+        </div>
+
+        <div class="form-group full-width">
+          <label class="form-label" for="sprintGoal">Sprint Goal</label>
+          <textarea id="sprintGoal" name="sprintGoal" class="form-control" rows="2"
+                    [(ngModel)]="sprintGoal" placeholder="Describe the measurable sprint objective" maxlength="2000" required></textarea>
+        </div>
+
+        <div class="full-width">
+          <button type="submit" class="btn btn-primary" [disabled]="isSubmitting || activeProjects.length === 0">
+            {{ isSubmitting ? 'Creating...' : 'Create Sprint' }}
+          </button>
+        </div>
+      </form>
+    </section>
+  }
+
+  @if (isLoading) {
+    <div class="card mb-4"><p>Loading sprints...</p></div>
+  } @else {
+    <section class="mb-4">
+      <h2 class="section-heading">Active Sprints ({{ filteredActiveSprints.length }})</h2>
+      @if (filteredActiveSprints.length === 0) {
+        <div class="card"><p class="text-muted">No active sprints found for the selected filter.</p></div>
+      } @else {
+        <div class="sprint-grid">
+          @for (sprint of filteredActiveSprints; track sprint.id) {
+            <article class="card sprint-card">
+              <div class="sprint-card-header">
+                <div>
+                  <span class="badge badge-active">{{ sprint.status }}</span>
+                  <h3>{{ sprint.name }}</h3>
+                  <p class="project-label">{{ sprint.projectName }}</p>
+                </div>
+                <span class="progress-pill">{{ sprint.completionPercentage }}%</span>
+              </div>
+              <p class="sprint-goal">{{ sprint.goal }}</p>
+              <div class="sprint-meta">
+                <span><strong>Dates:</strong> {{ sprint.startDate }} to {{ sprint.endDate }}</span>
+                <span><strong>Tasks:</strong> {{ sprint.completedTasks }} / {{ sprint.totalTasks }}</span>
+                <span><strong>Story Points:</strong> {{ sprint.completedStoryPoints }} / {{ sprint.totalStoryPoints }}</span>
+              </div>
+              <div class="sprint-actions">
+                <a [routerLink]="['/sprints', sprint.id]" class="btn btn-primary">Details &amp; Tasks</a>
+                <a [routerLink]="['/sprints', sprint.id, 'kanban']" class="btn btn-outline">Kanban Board</a>
+                <a [routerLink]="['/sprints', sprint.id, 'dashboard']" class="btn btn-outline">Dashboard</a>
+              </div>
+            </article>
+          }
+        </div>
+      }
+    </section>
+
+    <section>
+      <h2 class="section-heading">Completed Sprints ({{ filteredCompletedSprints.length }})</h2>
+      @if (filteredCompletedSprints.length === 0) {
+        <div class="card"><p class="text-muted">No completed sprints yet.</p></div>
+      } @else {
+        <div class="sprint-grid">
+          @for (sprint of filteredCompletedSprints; track sprint.id) {
+            <article class="card sprint-card sprint-card-completed">
+              <div class="sprint-card-header">
+                <div>
+                  <span class="badge badge-completed">{{ sprint.status }}</span>
+                  <h3>{{ sprint.name }}</h3>
+                  <p class="project-label">{{ sprint.projectName }}</p>
+                </div>
+                <span class="progress-pill">{{ sprint.completionPercentage }}%</span>
+              </div>
+              <p class="sprint-goal">{{ sprint.goal }}</p>
+              <div class="sprint-meta">
+                <span><strong>Dates:</strong> {{ sprint.startDate }} to {{ sprint.endDate }}</span>
+                <span><strong>Tasks:</strong> {{ sprint.completedTasks }} / {{ sprint.totalTasks }}</span>
+                <span><strong>Velocity:</strong> {{ sprint.completedStoryPoints }} pts</span>
+              </div>
+              <div class="sprint-actions">
+                <a [routerLink]="['/sprints', sprint.id]" class="btn btn-outline">Details</a>
+                <a [routerLink]="['/sprints', sprint.id, 'kanban']" class="btn btn-outline">Kanban</a>
+                <a [routerLink]="['/sprints', sprint.id, 'dashboard']" class="btn btn-outline">Dashboard</a>
+              </div>
+            </article>
+          }
+        </div>
+      }
+    </section>
+  }
+</div>

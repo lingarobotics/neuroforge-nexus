@@ -1,0 +1,60 @@
+<div class="page-container">
+  <div class="page-header">
+    <div>
+      <h1 class="page-title">My Assigned Tasks</h1>
+      <p class="page-subtitle">Tasks assigned to you across your active project memberships.</p>
+    </div>
+    <div class="filter-box">
+      <select class="form-control" [(ngModel)]="statusFilter" aria-label="Filter by status">
+        <option value="">All Statuses</option>
+        @for (s of statuses; track s) {
+          <option [value]="s">{{ formatStatus(s) }}</option>
+        }
+      </select>
+    </div>
+  </div>
+
+  @if (errorMessage) {
+    <div class="alert alert-error mb-3" role="alert">{{ errorMessage }}</div>
+  }
+  @if (successMessage) {
+    <div class="alert alert-success mb-3" role="status">{{ successMessage }}</div>
+  }
+
+  @if (isLoading) {
+    <div class="card"><p>Loading your tasks...</p></div>
+  } @else if (filteredTasks.length === 0) {
+    <div class="card"><p class="text-muted">No tasks assigned to you match this filter.</p></div>
+  } @else {
+    <div class="task-list">
+      @for (task of filteredTasks; track task.id) {
+        <article class="card task-row">
+          <div class="task-main">
+            <div class="task-title-line">
+              <strong>{{ task.title }}</strong>
+              <span class="priority-badge priority-{{ task.priority.toLowerCase() }}">{{ task.priority }}</span>
+              <span class="points-badge">{{ task.storyPoints }} pts</span>
+            </div>
+            @if (task.description) {
+              <p class="task-desc">{{ task.description }}</p>
+            }
+            <div class="task-meta">
+              <span>Project: <strong>{{ task.projectName }}</strong></span>
+              <span>Sprint: <a [routerLink]="['/sprints', task.sprintId]">{{ task.sprintName }}</a></span>
+              <span><a [routerLink]="['/sprints', task.sprintId, 'kanban']">Open Kanban</a></span>
+            </div>
+          </div>
+
+          <div class="task-controls">
+            <select class="form-control" [ngModel]="task.status"
+                    (ngModelChange)="updateStatus(task, $event)" aria-label="Change task status">
+              @for (s of statuses; track s) {
+                <option [value]="s">{{ formatStatus(s) }}</option>
+              }
+            </select>
+          </div>
+        </article>
+      }
+    </div>
+  }
+</div>

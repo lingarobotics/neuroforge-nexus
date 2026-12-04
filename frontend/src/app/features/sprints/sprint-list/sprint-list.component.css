@@ -1,0 +1,105 @@
+.filter-box {
+  min-width: 240px;
+}
+
+.sprint-form-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 1rem;
+}
+
+.full-width {
+  grid-column: 1 / -1;
+}
+
+.section-heading {
+  margin: 0 0 0.75rem 0;
+  font-size: 1.2rem;
+}
+
+.sprint-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  gap: 1rem;
+}
+
+.sprint-card {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.sprint-card-completed {
+  opacity: 0.9;
+}
+
+.sprint-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  gap: 0.75rem;
+}
+
+.sprint-card-header h3 {
+  margin: 0.35rem 0 0.15rem 0;
+}
+
+.project-label {
+  margin: 0;
+  font-size: 0.85rem;
+  color: var(--color-muted);
+}
+
+.sprint-goal {
+  margin: 0;
+  color: var(--color-ink);
+}
+
+.sprint-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.75rem 1.25rem;
+  font-size: 0.875rem;
+  color: var(--color-muted);
+}
+
+.sprint-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-top: auto;
+  padding-top: 0.5rem;
+}
+
+.badge {
+  display: inline-block;
+  padding: 0.15rem 0.5rem;
+  font-size: 0.75rem;
+  font-weight: 700;
+  border: 1.5px solid var(--color-border);
+  border-radius: 2px;
+}
+
+.badge-active {
+  background: #dcfce7;
+  color: #166534;
+}
+
+.badge-completed {
+  background: #e2e8f0;
+  color: #334155;
+}
+
+.progress-pill {
+  font-weight: 700;
+  font-size: 0.95rem;
+  padding: 0.25rem 0.6rem;
+  background: #e0e7ff;
+  color: #3730a3;
+  border: 1.5px solid var(--color-border);
+  border-radius: 2px;
+}
+
+.text-muted {
+  color: var(--color-muted);
+}

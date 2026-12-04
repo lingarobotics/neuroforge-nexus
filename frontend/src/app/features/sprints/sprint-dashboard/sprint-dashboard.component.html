@@ -1,0 +1,115 @@
+<div class="page-container">
+  <div class="page-header">
+    <div>
+      <a [routerLink]="['/sprints', sprintId]" class="back-link">&larr; Back to Sprint Details</a>
+      <h1 class="page-title">Sprint Progress Dashboard</h1>
+      @if (dashboard) {
+        <p class="page-subtitle">{{ dashboard.projectName }} &middot; {{ dashboard.sprintName }} ({{ dashboard.status }})</p>
+      }
+    </div>
+    <div class="header-actions">
+      <a [routerLink]="['/sprints', sprintId, 'kanban']" class="btn btn-primary">Kanban Board</a>
+      <button type="button" class="btn btn-outline" (click)="loadDashboard()">Refresh</button>
+    </div>
+  </div>
+
+  @if (errorMessage) {
+    <div class="alert alert-error mb-3" role="alert">{{ errorMessage }}</div>
+  }
+
+  @if (isLoading) {
+    <div class="card"><p>Loading sprint metrics...</p></div>
+  } @else if (dashboard) {
+    <section class="metrics-grid mb-4">
+      <div class="card metric-card">
+        <span class="metric-label">Completion</span>
+        <strong class="metric-value">{{ dashboard.completionPercentage }}%</strong>
+        <span class="metric-sub">{{ dashboard.completedTasks }} of {{ dashboard.totalTasks }} tasks done</span>
+      </div>
+      <div class="card metric-card">
+        <span class="metric-label">Sprint Velocity</span>
+        <strong class="metric-value">{{ dashboard.velocity }} pts</strong>
+        <span class="metric-sub">{{ dashboard.completedStoryPoints }} / {{ dashboard.totalStoryPoints }} story points</span>
+      </div>
+      <div class="card metric-card">
+        <span class="metric-label">Remaining Effort</span>
+        <strong class="metric-value">{{ dashboard.remainingStoryPoints }} pts</strong>
+        <span class="metric-sub">{{ dashboard.storyPointCompletionPercentage }}% story points completed</span>
+      </div>
+      <div class="card metric-card">
+        <span class="metric-label">Completed Sprints (Project)</span>
+        <strong class="metric-value">{{ dashboard.completedSprintsCount }}</strong>
+        <span class="metric-sub">{{ dashboard.startDate }} to {{ dashboard.endDate }}</span>
+      </div>
+    </section>
+
+    <section class="card mb-4">
+      <h2>Task Breakdown</h2>
+      <div class="breakdown-grid mt-3">
+        <div class="breakdown-item">
+          <span class="breakdown-label">Total Tasks</span>
+          <strong class="breakdown-count">{{ dashboard.totalTasks }}</strong>
+        </div>
+        <div class="breakdown-item">
+          <span class="breakdown-label">To Do</span>
+          <strong class="breakdown-count">{{ dashboard.todoTasks }}</strong>
+        </div>
+        <div class="breakdown-item">
+          <span class="breakdown-label">In Progress</span>
+          <strong class="breakdown-count">{{ dashboard.inProgressTasks }}</strong>
+        </div>
+        <div class="breakdown-item">
+          <span class="breakdown-label">Completed</span>
+          <strong class="breakdown-count">{{ dashboard.completedTasks }}</strong>
+        </div>
+        <div class="breakdown-item">
+          <span class="breakdown-label">Pending</span>
+          <strong class="breakdown-count">{{ dashboard.pendingTasks }}</strong>
+        </div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Sprint Burndown</h2>
+      <p class="burndown-note">{{ dashboard.burndownNote }}</p>
+
+      @if (dashboard.burndown.length === 0) {
+        <p class="text-muted mt-3">No burndown observations available yet (sprint starts {{ dashboard.startDate }}).</p>
+      } @else {
+        <div class="chart-wrap mt-3">
+          <svg viewBox="0 0 560 180" class="burndown-svg" role="img" aria-label="Sprint burndown chart">
+            <line x1="20" y1="165" x2="540" y2="165" stroke="#cbd5e1" stroke-width="1.5" />
+            <line x1="20" y1="15" x2="20" y2="165" stroke="#cbd5e1" stroke-width="1.5" />
+            <polyline fill="none" stroke="#94a3b8" stroke-width="2" stroke-dasharray="5,5"
+                      [attr.points]="idealPolyline" />
+            <polyline fill="none" stroke="#4338ca" stroke-width="3"
+                      [attr.points]="actualPolyline" />
+          </svg>
+          <div class="legend">
+            <span><span class="swatch swatch-ideal"></span> Ideal Remaining Points</span>
+            <span><span class="swatch swatch-actual"></span> Actual Remaining Points</span>
+          </div>
+        </div>
+
+        <table class="burndown-table mt-3">
+          <thead>
+            <tr>
+              <th>Date</th>
+              <th>Ideal Remaining (pts)</th>
+              <th>Actual Remaining (pts)</th>
+            </tr>
+          </thead>
+          <tbody>
+            @for (point of dashboard.burndown; track point.date) {
+              <tr>
+                <td>{{ point.date }}</td>
+                <td>{{ point.idealRemainingPoints }}</td>
+                <td>{{ point.actualRemainingPoints }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      }
+    </section>
+  }
+</div>

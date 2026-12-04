@@ -11,6 +11,8 @@
         <a routerLink="/resignation-request" class="navbar-link">Resignation</a>
       }
       <a routerLink="/admin/projects" class="navbar-link">Projects</a>
+      <a routerLink="/sprints" class="navbar-link">Sprints</a>
+      <a routerLink="/my-tasks" class="navbar-link">My Tasks</a>
       @if (authState.getRoles().includes('ADMIN')) {
         <a routerLink="/admin/employees" class="navbar-link">Employee Management</a>
       }

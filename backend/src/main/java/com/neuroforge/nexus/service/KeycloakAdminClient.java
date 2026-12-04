@@ -30,7 +30,7 @@ public class KeycloakAdminClient {
             @Value("${keycloak.realm}") String realm,
             @Value("${keycloak.admin.client-id}") String clientId,
             @Value("${keycloak.admin.client-secret:}") String clientSecret) {
-        this.restClient = builder.baseUrl(baseUrl).build();
+        this.restClient = builder.baseUrl(baseUrl.replaceAll("/+$", "")).build();
         this.realm = realm;
         this.clientId = clientId;
         this.clientSecret = clientSecret;

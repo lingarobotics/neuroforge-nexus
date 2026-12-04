@@ -21,6 +21,18 @@
         <p>View projects you are assigned to.</p>
         <a routerLink="/admin/projects" class="btn btn-primary mt-3">View Projects</a>
       </div>
+
+      <div class="card">
+        <h3>Sprints &amp; Kanban</h3>
+        <p>Track active sprints, Kanban boards, and sprint progress dashboards.</p>
+        <a routerLink="/sprints" class="btn btn-primary mt-3">View Sprints</a>
+      </div>
+
+      <div class="card">
+        <h3>My Tasks</h3>
+        <p>View and update tasks assigned to you.</p>
+        <a routerLink="/my-tasks" class="btn btn-primary mt-3">View My Tasks</a>
+      </div>
     }
 
     @if (canAccessProjectManagement()) {
