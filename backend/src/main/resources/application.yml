@@ -1,4 +1,3 @@
-
 spring:
   application:
     name: nexus-backend
@@ -73,6 +72,25 @@ email:
     poll-interval-ms: ${EMAIL_OUTBOX_POLL_INTERVAL_MS:30000}
     claim-timeout-minutes: ${EMAIL_OUTBOX_CLAIM_TIMEOUT_MINUTES:15}
     retry-cooldown-minutes: ${EMAIL_OUTBOX_RETRY_COOLDOWN_MINUTES:60}
+
+spring.kafka:
+  bootstrap-servers: ${KAFKA_BOOTSTRAP_SERVERS:localhost:9092}
+  producer:
+    key-serializer: org.apache.kafka.common.serialization.StringSerializer
+    value-serializer: org.apache.kafka.common.serialization.StringSerializer
+    acks: all
+    retries: 3
+    properties:
+      enable.idempotence: true
+
+kafka:
+  task-events:
+    enabled: ${KAFKA_TASK_EVENTS_ENABLED:true}
+    topic: ${KAFKA_TASK_EVENTS_TOPIC:neuroforge.task.events}
+    poll-interval-ms: ${KAFKA_OUTBOX_POLL_INTERVAL_MS:5000}
+    claim-timeout-minutes: ${KAFKA_OUTBOX_CLAIM_TIMEOUT_MINUTES:5}
+    retry-cooldown-seconds: ${KAFKA_OUTBOX_RETRY_COOLDOWN_SECONDS:30}
+    max-attempts: ${KAFKA_OUTBOX_MAX_ATTEMPTS:5}
 
 app:
   frontend-url: ${APP_FRONTEND_URL:http://localhost:4200}
