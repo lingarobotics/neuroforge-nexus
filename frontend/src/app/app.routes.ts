@@ -21,5 +21,10 @@ export const routes: Routes = [
     children: []
   },
   { path: 'admin/projects', loadComponent: () => import('./features/projects/project-list/project-list.component').then(m => m.ProjectListComponent), canActivate: [authGuard], canMatch: [roleGuard(['ADMIN', 'PROJECT_MANAGER', 'DEVELOPER', 'TESTER', 'DEVOPS_ENGINEER'] as AppRole[])] },
+  { path: 'sprints', loadComponent: () => import('./features/sprints/sprint-list/sprint-list.component').then(m => m.SprintListComponent), canActivate: [authGuard], canMatch: [roleGuard(['ADMIN', 'PROJECT_MANAGER', 'DEVELOPER', 'TESTER', 'DEVOPS_ENGINEER'] as AppRole[])] },
+  { path: 'sprints/:sprintId', loadComponent: () => import('./features/sprints/sprint-detail/sprint-detail.component').then(m => m.SprintDetailComponent), canActivate: [authGuard], canMatch: [roleGuard(['ADMIN', 'PROJECT_MANAGER', 'DEVELOPER', 'TESTER', 'DEVOPS_ENGINEER'] as AppRole[])] },
+  { path: 'sprints/:sprintId/kanban', loadComponent: () => import('./features/sprints/kanban-board/kanban-board.component').then(m => m.KanbanBoardComponent), canActivate: [authGuard], canMatch: [roleGuard(['ADMIN', 'PROJECT_MANAGER', 'DEVELOPER', 'TESTER', 'DEVOPS_ENGINEER'] as AppRole[])] },
+  { path: 'sprints/:sprintId/dashboard', loadComponent: () => import('./features/sprints/sprint-dashboard/sprint-dashboard.component').then(m => m.SprintDashboardComponent), canActivate: [authGuard], canMatch: [roleGuard(['ADMIN', 'PROJECT_MANAGER', 'DEVELOPER', 'TESTER', 'DEVOPS_ENGINEER'] as AppRole[])] },
+  { path: 'my-tasks', loadComponent: () => import('./features/sprints/my-tasks/my-tasks.component').then(m => m.MyTasksComponent), canActivate: [authGuard], canMatch: [roleGuard(['ADMIN', 'PROJECT_MANAGER', 'DEVELOPER', 'TESTER', 'DEVOPS_ENGINEER'] as AppRole[])] },
   { path: '**', redirectTo: '/dashboard' }
 ];

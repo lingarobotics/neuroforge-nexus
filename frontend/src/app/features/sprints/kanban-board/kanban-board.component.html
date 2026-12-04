@@ -1,0 +1,82 @@
+<div class="page-container">
+  <div class="page-header">
+    <div>
+      <a [routerLink]="['/sprints', sprintId]" class="back-link">&larr; Back to Sprint Details</a>
+      <h1 class="page-title">Kanban Board</h1>
+      @if (board) {
+        <p class="page-subtitle">{{ board.projectName }} &middot; {{ board.sprintName }} ({{ board.sprintStatus }})</p>
+      }
+    </div>
+    <div class="header-actions">
+      <a [routerLink]="['/sprints', sprintId, 'dashboard']" class="btn btn-outline">Sprint Dashboard</a>
+      <button type="button" class="btn btn-outline" (click)="loadBoard()">Refresh</button>
+    </div>
+  </div>
+
+  @if (errorMessage) {
+    <div class="alert alert-error mb-3" role="alert">{{ errorMessage }}</div>
+  }
+  @if (successMessage) {
+    <div class="alert alert-success mb-3" role="status">{{ successMessage }}</div>
+  }
+
+  @if (isLoading && !board) {
+    <div class="card"><p>Loading Kanban board...</p></div>
+  } @else if (board) {
+    <div class="kanban-grid">
+      @for (col of columns; track col.status) {
+        <section class="kanban-column"
+                 [class.kanban-column-active]="dragOverColumn === col.status"
+                 (dragover)="onDragOver(col.status, $event)"
+                 (dragleave)="onDragLeave()"
+                 (drop)="onDrop(col.status, $event)">
+          <header class="kanban-column-header">
+            <h2>{{ col.label }}</h2>
+            <span class="count-pill">{{ tasksForColumn(col.status).length }}</span>
+          </header>
+
+          @if (tasksForColumn(col.status).length === 0) {
+            <div class="empty-column">No tasks in {{ col.label }}</div>
+          } @else {
+            <div class="kanban-cards">
+              @for (task of tasksForColumn(col.status); track task.id) {
+                <article class="kanban-card"
+                         [attr.draggable]="canMoveTask(task)"
+                         [class.kanban-card-draggable]="canMoveTask(task)"
+                         (dragstart)="onDragStart(task, $event)">
+                  <div class="card-top">
+                    <span class="priority-badge priority-{{ task.priority.toLowerCase() }}">{{ task.priority }}</span>
+                    <span class="points-badge">{{ task.storyPoints }} pts</span>
+                  </div>
+                  <h3 class="card-title">{{ task.title }}</h3>
+                  @if (task.description) {
+                    <p class="card-desc">{{ task.description }}</p>
+                  }
+                  <div class="card-meta">
+                    <span>Assignee: <strong>{{ task.assigneeName ?? 'Unassigned' }}</strong></span>
+                    <span>Status: <strong>{{ formatStatus(task.status) }}</strong></span>
+                  </div>
+
+                  @if (canMoveTask(task)) {
+                    <div class="card-move">
+                      <label class="sr-only" [for]="'move-' + task.id">Move {{ task.title }} to</label>
+                      <select [id]="'move-' + task.id"
+                              class="form-control"
+                              [disabled]="updatingTaskId === task.id"
+                              [ngModel]="task.status"
+                              (ngModelChange)="moveTask(task, $event)">
+                        @for (target of columns; track target.status) {
+                          <option [value]="target.status">{{ target.label }}</option>
+                        }
+                      </select>
+                    </div>
+                  }
+                </article>
+              }
+            </div>
+          }
+        </section>
+      }
+    </div>
+  }
+</div>
