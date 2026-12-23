@@ -1,0 +1,149 @@
+
+name: NeuroForge Nexus CI
+
+on:
+  push:
+    branches:
+      - main
+      - develop
+      - feature/**
+      - release/**
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: neuroforge-ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+
+  # ==========================================
+  # BACKEND - Java 25 / Spring Boot / Maven
+  # ==========================================
+  backend:
+    name: Backend Tests and Package
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Build and run tests
+        run: mvn -B -ntp -f backend/pom.xml verify
+
+      - name: Upload test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-reports
+          path: backend/target/surefire-reports/
+          if-no-files-found: ignore
+
+  # ==========================================
+  # FRONTEND - Angular 20 / Node 22
+  # ==========================================
+  frontend:
+    name: Angular Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install dependencies
+        working-directory: frontend
+        run: npm ci
+
+      - name: Build Angular application
+        working-directory: frontend
+        run: npm run build
+
+  # ==========================================
+  # SONARQUBE - Optional analysis
+  # Configure GitHub Variables and Secret
+  # ==========================================
+  sonarqube:
+    name: SonarQube Analysis
+    runs-on: ubuntu-latest
+    needs: backend
+    if: ${{ vars.SONAR_HOST_URL != '' }}
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Run SonarQube analysis
+        working-directory: backend
+        env:
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+        run: |
+          if [ -z "$SONAR_TOKEN" ]; then
+            echo "::error::SONAR_TOKEN secret is missing"
+            exit 1
+          fi
+
+          if [ -z "$SONAR_PROJECT_KEY" ]; then
+            echo "::error::SONAR_PROJECT_KEY variable is missing"
+            exit 1
+          fi
+
+          mvn -B -ntp sonar:sonar \
+            -Dsonar.host.url="$SONAR_HOST_URL" \
+            -Dsonar.token="$SONAR_TOKEN" \
+            -Dsonar.projectKey="$SONAR_PROJECT_KEY"
+
+  # ==========================================
+  # DOCKER - Validate Compose and build Keycloak
+  # ==========================================
+  docker:
+    name: Docker Validation and Build
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Validate Compose configuration
+        env:
+          POSTGRES_PASSWORD: ci-placeholder
+          KC_DB_PASSWORD: ci-placeholder
+          KEYCLOAK_ADMIN_PASSWORD: ci-placeholder
+        run: docker compose config --quiet
+
+      - name: Build custom Keycloak image
+        env:
+          POSTGRES_PASSWORD: ci-placeholder
+          KC_DB_PASSWORD: ci-placeholder
+          KEYCLOAK_ADMIN_PASSWORD: ci-placeholder
+        run: docker compose build keycloak
