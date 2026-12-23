@@ -1,14 +1,25 @@
-
 name: NeuroForge Nexus CI
 
 on:
   push:
     branches:
       - main
+
   pull_request:
     branches:
       - main
+
   workflow_dispatch:
+    inputs:
+      neuroforge_correlation_uuid:
+        description: "NeuroForge BuildAttempt Correlation UUID"
+        required: true
+        type: string
+      environment:
+        description: "Target deployment environment"
+        required: false
+        default: "DEVELOPMENT"
+        type: string
 
 permissions:
   contents: read
@@ -19,11 +30,11 @@ concurrency:
 
 jobs:
   backend:
-    name: Backend Build and Tests
+    name: Backend Tests
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Java 25
@@ -34,15 +45,15 @@ jobs:
           cache: maven
           cache-dependency-path: backend/pom.xml
 
-      - name: Run Maven tests
+      - name: Run backend tests
         run: mvn -B -ntp -f backend/pom.xml test
 
   frontend:
-    name: Angular Build
+    name: Frontend Build
     runs-on: ubuntu-latest
 
     steps:
-      - name: Checkout
+      - name: Checkout repository
         uses: actions/checkout@v4
 
       - name: Set up Node.js 22
@@ -56,6 +67,6 @@ jobs:
         working-directory: frontend
         run: npm ci
 
-      - name: Build Angular application
+      - name: Build frontend
         working-directory: frontend
         run: npm run build
