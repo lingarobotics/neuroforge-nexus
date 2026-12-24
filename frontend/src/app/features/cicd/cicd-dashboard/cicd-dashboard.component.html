@@ -1,0 +1,684 @@
+<div class="page-container">
+  <div class="page-header">
+    <div>
+      <h1 class="page-title">CI/CD &amp; Engineering Operations</h1>
+      <p class="page-subtitle">
+        Manage GitHub Actions, Jenkins, SonarQube quality gates, OCI container artifacts, deployments, releases, and rollbacks.
+      </p>
+    </div>
+
+    <div class="project-selector">
+      <label class="form-label" for="cicd-project-select">Project Scope</label>
+      <select
+        id="cicd-project-select"
+        class="form-control"
+        [(ngModel)]="selectedProjectId"
+        (ngModelChange)="onProjectChange()">
+        @for (p of projects; track p.id) {
+          <option [ngValue]="p.id">{{ p.name }} ({{ p.status }})</option>
+        }
+      </select>
+    </div>
+  </div>
+
+  @if (errorMessage) {
+    <div class="alert alert-error mb-3" role="alert">{{ errorMessage }}</div>
+  }
+  @if (statusMessage) {
+    <div class="alert alert-success mb-3" role="status">{{ statusMessage }}</div>
+  }
+
+  <div class="cicd-tabs mb-4">
+    <button type="button" class="tab-btn" [class.active]="activeTab === 'overview'" (click)="setTab('overview')">Overview</button>
+    <button type="button" class="tab-btn" [class.active]="activeTab === 'connections'" (click)="setTab('connections')">Connections &amp; GitHub App</button>
+    <button type="button" class="tab-btn" [class.active]="activeTab === 'pipelines'" (click)="setTab('pipelines')">Repositories &amp; Pipelines</button>
+    <button type="button" class="tab-btn" [class.active]="activeTab === 'builds'" (click)="setTab('builds')">Builds &amp; Attempts</button>
+    <button type="button" class="tab-btn" [class.active]="activeTab === 'quality'" (click)="setTab('quality')">SonarQube &amp; Docker OCI</button>
+    <button type="button" class="tab-btn" [class.active]="activeTab === 'deployments'" (click)="setTab('deployments')">Environments, Releases &amp; Rollback</button>
+  </div>
+
+  @if (loading) {
+    <div class="card p-4">Loading CI/CD telemetry...</div>
+  }
+
+  <!-- TAB 1: OVERVIEW -->
+  @if (activeTab === 'overview' && dashboard) {
+    <div class="kpi-grid mb-4">
+      <div class="card kpi-card">
+        <span class="kpi-label">Pipelines (Active / Total)</span>
+        <strong class="kpi-value">{{ dashboard.activePipelines }} / {{ dashboard.totalPipelines }}</strong>
+      </div>
+      <div class="card kpi-card">
+        <span class="kpi-label">Total Builds</span>
+        <strong class="kpi-value">{{ dashboard.totalBuilds }}</strong>
+      </div>
+      <div class="card kpi-card">
+        <span class="kpi-label">Success Rate</span>
+        <strong class="kpi-value">{{ dashboard.pipelineSuccessRatePercent }}%</strong>
+      </div>
+      <div class="card kpi-card">
+        <span class="kpi-label">Avg Build Duration</span>
+        <strong class="kpi-value">{{ dashboard.averageBuildDurationSeconds }}s</strong>
+      </div>
+      <div class="card kpi-card">
+        <span class="kpi-label">Succeeded / Failed</span>
+        <strong class="kpi-value">{{ dashboard.successfulBuilds }} / {{ dashboard.failedBuilds }}</strong>
+      </div>
+      <div class="card kpi-card">
+        <span class="kpi-label">In Progress / Unknown</span>
+        <strong class="kpi-value">{{ dashboard.inProgressBuilds }} / {{ dashboard.unknownOutcomeBuilds }}</strong>
+      </div>
+      <div class="card kpi-card">
+        <span class="kpi-label">Container Images</span>
+        <strong class="kpi-value">{{ dashboard.containerImagesCount }}</strong>
+      </div>
+      <div class="card kpi-card">
+        <span class="kpi-label">Releases / Rollbacks</span>
+        <strong class="kpi-value">{{ dashboard.releasesCount }} / {{ dashboard.rollbacksCount }}</strong>
+      </div>
+    </div>
+
+    <div class="two-col-grid">
+      <div class="card">
+        <h3>Execution Providers</h3>
+        <ul class="metric-list">
+          <li><span>GitHub Actions</span><strong>{{ dashboard.providerExecutionCounts['GITHUB_ACTIONS'] ?? 0 }}</strong></li>
+          <li><span>Jenkins</span><strong>{{ dashboard.providerExecutionCounts['JENKINS'] ?? 0 }}</strong></li>
+        </ul>
+      </div>
+      <div class="card">
+        <h3>SonarQube Quality Gates</h3>
+        <ul class="metric-list">
+          <li><span>PASSED</span><strong>{{ dashboard.qualityGateSummary['PASSED'] ?? 0 }}</strong></li>
+          <li><span>FAILED</span><strong>{{ dashboard.qualityGateSummary['FAILED'] ?? 0 }}</strong></li>
+          <li><span>ERROR</span><strong>{{ dashboard.qualityGateSummary['ERROR'] ?? 0 }}</strong></li>
+          <li><span>UNKNOWN</span><strong>{{ dashboard.qualityGateSummary['UNKNOWN'] ?? 0 }}</strong></li>
+        </ul>
+      </div>
+    </div>
+  }
+
+  <!-- TAB 2: CONNECTIONS & GITHUB APP -->
+  @if (activeTab === 'connections') {
+    <div class="two-col-grid">
+      <div class="card">
+        <h3>Registered Provider Connections</h3>
+        @if (connections.length === 0) {
+          <p class="muted">No provider connections registered yet.</p>
+        } @else {
+          <table class="data-table">
+            <thead>
+              <tr><th>Name</th><th>Type</th><th>Status</th><th>Health</th><th>Actions</th></tr>
+            </thead>
+            <tbody>
+              @for (c of connections; track c.id) {
+                <tr>
+                  <td>{{ c.name }}<br /><small>{{ c.baseUrl }}</small></td>
+                  <td>{{ c.providerType }}</td>
+                  <td><span class="badge">{{ c.status }}</span></td>
+                  <td>{{ c.lastHealthStatus }}</td>
+                  <td class="actions-cell">
+                    <button type="button" class="btn btn-outline btn-sm" (click)="checkHealth(c.id)">Health</button>
+                    @if (isAdmin && c.status === 'PENDING_APPROVAL') {
+                      <button type="button" class="btn btn-primary btn-sm" (click)="approveConnection(c)">Approve</button>
+                    }
+                    @if (c.providerType === 'GITHUB_APP' && c.status === 'ACTIVE') {
+                      <button type="button" class="btn btn-primary btn-sm" (click)="initiateGitHubInstall(c.id)">Install App</button>
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        }
+      </div>
+
+      @if (isAdmin) {
+        <div class="card">
+          <h3>Register Provider Connection (Admin)</h3>
+          <form (ngSubmit)="registerConnection()">
+            <div class="form-group">
+              <label class="form-label">Name</label>
+              <input class="form-control" [(ngModel)]="newConn.name" name="connName" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Provider Type</label>
+              <select class="form-control" [(ngModel)]="newConn.providerType" name="connType">
+                <option value="GITHUB_APP">GITHUB_APP</option>
+                <option value="JENKINS">JENKINS</option>
+                <option value="SONARQUBE">SONARQUBE</option>
+                <option value="DOCKER_REGISTRY">DOCKER_REGISTRY</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Base URL</label>
+              <input class="form-control" [(ngModel)]="newConn.baseUrl" name="connUrl" placeholder="https://..." required />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Username / GitHub App ID</label>
+              <input class="form-control" [(ngModel)]="newConn.usernameOrAppId" name="connUser" />
+            </div>
+            <div class="form-group">
+              <label class="form-label">API Token / Private Key (Stored Encrypted Server-Side)</label>
+              <textarea class="form-control" [(ngModel)]="newConn.secretCredential" name="connSecret" rows="2"></textarea>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Webhook Secret (Optional)</label>
+              <input type="password" class="form-control" [(ngModel)]="newConn.webhookSecret" name="connWebhook" />
+            </div>
+            <div class="form-group">
+              <label><input type="checkbox" [(ngModel)]="newConn.privateHost" name="connPrivate" /> Private / Internal Host (Requires Admin Approval)</label>
+            </div>
+            <button type="submit" class="btn btn-primary">Register Connection</button>
+          </form>
+        </div>
+      }
+    </div>
+
+    <div class="card mt-4">
+      <h3>GitHub App Installations</h3>
+      @if (installations.length === 0) {
+        <p class="muted">No GitHub App installations recorded.</p>
+      } @else {
+        <table class="data-table">
+          <thead>
+            <tr><th>ID</th><th>Account</th><th>Installation ID</th><th>Status</th><th>Initiated By</th><th>Actions</th></tr>
+          </thead>
+          <tbody>
+            @for (inst of installations; track inst.id) {
+              <tr>
+                <td>#{{ inst.id }}</td>
+                <td>{{ inst.accountLogin ?? 'Pending' }}</td>
+                <td>{{ inst.installationId ?? 'Pending' }}</td>
+                <td><span class="badge">{{ inst.lifecycleStatus }}</span></td>
+                <td>{{ inst.initiatedByUserId }}</td>
+                <td class="actions-cell">
+                  @if (inst.lifecycleStatus === 'ACTIVE') {
+                    <button
+                      type="button"
+                      class="btn btn-outline btn-sm"
+                      [disabled]="discoveringRepos && browsingInstallation?.id === inst.id"
+                      (click)="browseInstallationRepositories(inst)">
+                      {{ discoveringRepos && browsingInstallation?.id === inst.id ? 'Loading...' : 'Browse Repositories' }}
+                    </button>
+                  }
+                  @if (isAdmin && inst.lifecycleStatus === 'PENDING_APPROVAL') {
+                    <button type="button" class="btn btn-primary btn-sm" (click)="approveInstallation(inst.id)">Approve</button>
+                  }
+                  @if (isAdmin && inst.lifecycleStatus !== 'REVOKED') {
+                    <button type="button" class="btn btn-danger btn-sm" (click)="disconnectInstallation(inst.id)">Disconnect</button>
+                  }
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      }
+    </div>
+
+    @if (browsingInstallation) {
+      <div class="card mt-4">
+        <div class="card-header-row">
+          <div>
+            <h3>Discovered GitHub Repositories ({{ browsingInstallation.accountLogin ?? ('Installation #' + browsingInstallation.id) }})</h3>
+            <p class="muted">Select an accessible repository from this GitHub App installation to register into an active NeuroForge project.</p>
+          </div>
+          <button type="button" class="btn btn-outline btn-sm" (click)="closeRepositoryDiscovery()">Close</button>
+        </div>
+
+        @if (discoveringRepos) {
+          <p class="muted mt-2">Loading accessible repositories from GitHub...</p>
+        } @else if (discoveryError) {
+          <div class="alert alert-error mt-2" role="alert">{{ discoveryError }}</div>
+        } @else if (discoveredRepos.length === 0) {
+          <p class="muted mt-2">No repositories are accessible through this GitHub App installation.</p>
+        } @else {
+          <table class="data-table mt-2">
+            <thead>
+              <tr>
+                <th>Full Name</th>
+                <th>Owner</th>
+                <th>Repo Name</th>
+                <th>Default Branch</th>
+                <th>GitHub ID</th>
+                <th>URL</th>
+                <th>Action</th>
+              </tr>
+            </thead>
+            <tbody>
+              @for (repo of discoveredRepos; track repo.id) {
+                <tr [class.selected-row]="selectedDiscoveredRepo?.id === repo.id">
+                  <td><strong>{{ repo.full_name }}</strong></td>
+                  <td>{{ getRepositoryOwner(repo) }}</td>
+                  <td>{{ repo.name }}</td>
+                  <td>{{ repo.default_branch ?? '—' }}</td>
+                  <td><code>{{ repo.id }}</code></td>
+                  <td><a [href]="repo.html_url" target="_blank" rel="noopener noreferrer">View on GitHub</a></td>
+                  <td class="actions-cell">
+                    @if (isRepositoryAlreadyRegistered(repo.id)) {
+                      <span class="badge">Already Registered</span>
+                    } @else if (canRegisterRepo) {
+                      <button
+                        type="button"
+                        class="btn btn-primary btn-sm"
+                        (click)="selectDiscoveredRepository(repo)">
+                        {{ selectedDiscoveredRepo?.id === repo.id ? 'Selected' : 'Select' }}
+                      </button>
+                    } @else {
+                      <span class="muted">Admin / PM only</span>
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        }
+
+        @if (selectedDiscoveredRepo && canRegisterRepo) {
+          <div class="registration-panel mt-4">
+            <h4>Confirm Repository Registration</h4>
+            <div class="readonly-summary mb-3">
+              <div><strong>Full Name:</strong> {{ selectedDiscoveredRepo.full_name }}</div>
+              <div><strong>Owner:</strong> {{ getRepositoryOwner(selectedDiscoveredRepo) }}</div>
+              <div><strong>Repository:</strong> {{ selectedDiscoveredRepo.name }}</div>
+              <div><strong>External Repo ID:</strong> <code>{{ selectedDiscoveredRepo.id }}</code></div>
+              <div><strong>Default Branch:</strong> {{ selectedDiscoveredRepo.default_branch ?? '—' }}</div>
+              <div><strong>HTML URL:</strong> {{ selectedDiscoveredRepo.html_url }}</div>
+            </div>
+
+            <form (ngSubmit)="confirmRepositoryRegistration()">
+              <div class="two-col-grid">
+                <div class="form-group">
+                  <label class="form-label" for="reg-project-select">Target Active Project</label>
+                  <select
+                    id="reg-project-select"
+                    class="form-control"
+                    [(ngModel)]="registrationTargetProjectId"
+                    name="regTargetProject"
+                    required>
+                    @for (p of activeProjects; track p.id) {
+                      <option [ngValue]="p.id">{{ p.name }} ({{ p.status }})</option>
+                    }
+                  </select>
+                </div>
+
+                <div class="form-group">
+                  <label class="form-label" for="reg-employee-select">Responsible Employee (Admin / PM)</label>
+                  @if (loadingEmployees) {
+                    <p class="muted" id="reg-employee-loading">Loading eligible employees...</p>
+                  } @else if (employeeDirectoryError) {
+                    <div class="alert alert-error" role="alert">
+                      <span>{{ employeeDirectoryError }}</span>
+                      <button
+                        type="button"
+                        class="btn btn-outline btn-sm ml-2"
+                        (click)="loadEmployeeDirectory()">
+                        Retry
+                      </button>
+                    </div>
+                  } @else if (eligibleEmployees.length === 0) {
+                    <p class="muted" id="reg-employee-empty">No eligible active Admin or Project Manager employees found.</p>
+                  } @else {
+                    <select
+                      id="reg-employee-select"
+                      class="form-control"
+                      [(ngModel)]="registrationResponsibleUserId"
+                      name="regResponsibleEmployee"
+                      required>
+                      @for (e of eligibleEmployees; track e.userId) {
+                        <option [ngValue]="e.userId">{{ e.name }} ({{ e.role }})</option>
+                      }
+                    </select>
+                  }
+                </div>
+              </div>
+
+              <div class="actions-cell mt-3">
+                <button
+                  type="submit"
+                  class="btn btn-primary"
+                  [disabled]="registeringRepo || !registrationTargetProjectId || !registrationResponsibleUserId">
+                  {{ registeringRepo ? 'Registering...' : 'Confirm Registration' }}
+                </button>
+                <button
+                  type="button"
+                  class="btn btn-outline"
+                  [disabled]="registeringRepo"
+                  (click)="selectedDiscoveredRepo = null">
+                  Cancel
+                </button>
+              </div>
+            </form>
+          </div>
+        }
+      </div>
+    }
+  }
+
+  <!-- TAB 3: REPOSITORIES & PIPELINES -->
+  @if (activeTab === 'pipelines') {
+    <div class="two-col-grid mb-4">
+      <div class="card">
+        <h3>Project Repositories</h3>
+        @if (repositories.length === 0) {
+          <p class="muted">No repositories registered for this project.</p>
+        } @else {
+          <table class="data-table">
+            <thead><tr><th>Repository</th><th>External ID</th><th>Owner</th><th>Status</th><th>Action</th></tr></thead>
+            <tbody>
+              @for (r of repositories; track r.id) {
+                <tr>
+                  <td>{{ r.fullName }}</td>
+                  <td>{{ r.externalRepoId }}</td>
+                  <td>{{ r.responsibleEmployeeUserId }}</td>
+                  <td><span class="badge">{{ r.status }}</span></td>
+                  <td><button type="button" class="btn btn-outline btn-sm" (click)="reconcileRepository(r.id)">Reconcile</button></td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        }
+      </div>
+
+      @if (canRegisterRepo) {
+        <div class="card">
+          <h3>Register Repository (Admin / PM Only)</h3>
+          <p class="muted">
+            Repositories are discovered directly from an active GitHub App installation to ensure immutable GitHub metadata.
+          </p>
+          <button type="button" class="btn btn-primary" (click)="setTab('connections')">
+            Browse GitHub App Repositories
+          </button>
+        </div>
+      }
+    </div>
+
+    <div class="two-col-grid">
+      <div class="card">
+        <h3>Configured Pipelines</h3>
+        @if (pipelines.length === 0) {
+          <p class="muted">No pipelines configured for this project.</p>
+        } @else {
+          <div class="table-responsive">
+            <table class="data-table">
+              <thead><tr><th>Name</th><th>Provider</th><th>Branch</th><th>Approval</th><th>Enabled</th><th>Actions</th></tr></thead>
+              <tbody>
+                @for (p of pipelines; track p.id) {
+                  <tr>
+                    <td class="wrap-cell">{{ p.name }}<br /><small>{{ p.workflowOrJobIdentifier }}</small></td>
+                    <td>{{ p.executionProvider }}</td>
+                    <td>{{ p.branch }}</td>
+                    <td><span class="badge">{{ p.approvalStatus }}</span> (v{{ p.revisionNumber }})</td>
+                    <td>{{ p.enabled ? 'YES' : 'NO' }}</td>
+                    <td class="actions-cell">
+                      @if (isAdmin && p.approvalStatus !== 'APPROVED') {
+                        <button type="button" class="btn btn-primary btn-sm" (click)="approvePipeline(p.id)">Approve</button>
+                      }
+                      @if (canConfigurePipeline && p.approvalStatus === 'APPROVED') {
+                        <button type="button" class="btn btn-outline btn-sm" (click)="togglePipeline(p)">{{ p.enabled ? 'Disable' : 'Enable' }}</button>
+                      }
+                      @if (canOperateBuilds && p.enabled) {
+                        <button type="button" class="btn btn-primary btn-sm" (click)="triggerBuild(p.id)">Run</button>
+                      }
+                    </td>
+                  </tr>
+                }
+              </tbody>
+            </table>
+          </div>
+        }
+      </div>
+
+      @if (canConfigurePipeline) {
+        <div class="card">
+          <h3>Configure Pipeline</h3>
+          <form (ngSubmit)="createPipeline()">
+            <div class="form-group">
+              <label class="form-label">Repository</label>
+              <select class="form-control" [(ngModel)]="newPipeline.repositoryIntegrationId" name="pipeRepo" required>
+                @for (r of repositories; track r.id) {
+                  <option [ngValue]="r.id">{{ r.fullName }}</option>
+                }
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Pipeline Name</label>
+              <input class="form-control" [(ngModel)]="newPipeline.name" name="pipeName" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Execution Provider</label>
+              <select class="form-control" [(ngModel)]="newPipeline.executionProvider" name="pipeProvider">
+                <option value="GITHUB_ACTIONS">GITHUB_ACTIONS</option>
+                <option value="JENKINS">JENKINS</option>
+              </select>
+            </div>
+            <div class="form-group">
+              <label class="form-label">Workflow File / Jenkins Job Path</label>
+              <input class="form-control" [(ngModel)]="newPipeline.workflowOrJobIdentifier" name="pipeWf" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Branch</label>
+              <input class="form-control" [(ngModel)]="newPipeline.branch" name="pipeBranch" required />
+            </div>
+            <div class="form-group">
+              <label class="form-label">Quality Gate Policy</label>
+              <select class="form-control" [(ngModel)]="newPipeline.qualityGatePolicy" name="pipeQg">
+                <option value="BLOCK_ON_FAIL">BLOCK_ON_FAIL</option>
+                <option value="BLOCK_ON_FAIL_OR_ERROR">BLOCK_ON_FAIL_OR_ERROR</option>
+                <option value="WARN_ONLY">WARN_ONLY</option>
+                <option value="DISABLED">DISABLED</option>
+              </select>
+            </div>
+            <button type="submit" class="btn btn-primary">Save Pipeline</button>
+          </form>
+        </div>
+      }
+    </div>
+  }
+
+  <!-- TAB 4: BUILDS & ATTEMPTS -->
+  @if (activeTab === 'builds') {
+    <div class="card mb-4">
+      <h3>Build History</h3>
+      @if (builds.length === 0) {
+        <p class="muted">No builds recorded yet.</p>
+      } @else {
+        <table class="data-table">
+          <thead><tr><th>#</th><th>Pipeline</th><th>Provider</th><th>Branch</th><th>Status</th><th>Triggered By</th><th>Actions</th></tr></thead>
+          <tbody>
+            @for (b of builds; track b.id) {
+              <tr>
+                <td>#{{ b.buildNumber }}</td>
+                <td>{{ b.pipelineName }}</td>
+                <td>{{ b.executionProvider }}</td>
+                <td>{{ b.branch }}</td>
+                <td><span class="badge">{{ b.status }}</span></td>
+                <td>{{ b.triggeredByUserId }}</td>
+                <td class="actions-cell">
+                  <button type="button" class="btn btn-outline btn-sm" (click)="viewAttempts(b.id)">Attempts</button>
+                  @if (canOperateBuilds) {
+                    <button type="button" class="btn btn-primary btn-sm" (click)="rerunBuild(b.id)" [disabled]="rerunningBuildIds.has(b.id)">Rerun</button>
+                  }
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      }
+    </div>
+
+    @if (selectedBuildId !== null) {
+      <div class="card">
+        <h3>Execution Attempts for Build #{{ selectedBuildId }}</h3>
+        <table class="data-table">
+          <thead><tr><th>Attempt</th><th>Correlation UUID</th><th>Provider IDs</th><th>Dispatch</th><th>Status</th><th>Duration</th><th>Actions</th></tr></thead>
+          <tbody>
+            @for (a of selectedBuildAttempts; track a.id) {
+              <tr>
+                <td>#{{ a.attemptNumber }}</td>
+                <td><code>{{ a.correlationUuid }}</code></td>
+                <td>
+                  @if (a.githubRunId) { GH Run: {{ a.githubRunId }} }
+                  @if (a.jenkinsQueueId) { JK Queue: {{ a.jenkinsQueueId }} }
+                  @if (a.jenkinsBuildNumber) { / Build #{{ a.jenkinsBuildNumber }} }
+                </td>
+                <td>{{ a.dispatchStatus }}</td>
+                <td><span class="badge">{{ a.status }}</span></td>
+                <td>{{ a.durationSeconds ?? '-' }}s</td>
+                <td class="actions-cell">
+                  <button type="button" class="btn btn-outline btn-sm" (click)="reconcileAttempt(a.id)">Reconcile</button>
+                  @if (canOperateBuilds && (a.status === 'QUEUED' || a.status === 'IN_PROGRESS')) {
+                    <button type="button" class="btn btn-danger btn-sm" (click)="cancelAttempt(a.id)">Cancel</button>
+                  }
+                  @if (canRecoverBuilds && a.status === 'OUTCOME_UNKNOWN') {
+                    <button type="button" class="btn btn-primary btn-sm" (click)="recoverAttempt(a.id, 'SUCCEEDED')">Recover OK</button>
+                    <button type="button" class="btn btn-danger btn-sm" (click)="recoverAttempt(a.id, 'FAILED')">Recover Fail</button>
+                  }
+                </td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    }
+  }
+
+  <!-- TAB 5: SONARQUBE & DOCKER -->
+  @if (activeTab === 'quality') {
+    <div class="two-col-grid mb-4">
+      <div class="card">
+        <h3>SonarQube Analyses</h3>
+        @if (sonarAnalyses.length === 0) {
+          <p class="muted">No SonarQube analyses recorded.</p>
+        } @else {
+          <table class="data-table">
+            <thead><tr><th>Project</th><th>Attempt</th><th>Lifecycle</th><th>Gate</th><th>Bugs / Vulns / Smells</th><th>Action</th></tr></thead>
+            <tbody>
+              @for (s of sonarAnalyses; track s.id) {
+                <tr>
+                  <td>{{ s.sonarProjectKey }}</td>
+                  <td>#{{ s.buildAttemptId }}</td>
+                  <td>{{ s.lifecycleStatus }}</td>
+                  <td><span class="badge">{{ s.qualityGateStatus }}</span></td>
+                  <td>{{ s.bugs ?? '-' }} / {{ s.vulnerabilities ?? '-' }} / {{ s.codeSmells ?? '-' }}</td>
+                  <td><button type="button" class="btn btn-outline btn-sm" (click)="refreshSonarAnalysis(s.id)">Refresh</button></td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        }
+      </div>
+
+      <div class="card">
+        <h3>Container Images (Immutable OCI Digests)</h3>
+        @if (images.length === 0) {
+          <p class="muted">No container images discovered or published.</p>
+        } @else {
+          <table class="data-table">
+            <thead><tr><th>Repository</th><th>Tag</th><th>Immutable Digest</th><th>Verified</th></tr></thead>
+            <tbody>
+              @for (img of images; track img.id) {
+                <tr>
+                  <td>{{ img.imageRepository }}</td>
+                  <td>{{ img.tag ?? '-' }}</td>
+                  <td><code>{{ img.digest | slice:0:24 }}...</code></td>
+                  <td>{{ img.digestVerified ? 'VERIFIED' : 'UNVERIFIED' }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        }
+      </div>
+    </div>
+  }
+
+  <!-- TAB 6: ENVIRONMENTS, DEPLOYMENTS, RELEASES & ROLLBACKS -->
+  @if (activeTab === 'deployments') {
+    <div class="card mb-4">
+      <h3>Project Environments</h3>
+      <div class="kpi-grid">
+        @for (e of environments; track e.id) {
+          <div class="card kpi-card">
+            <strong>{{ e.name }}</strong>
+            <small>Approval: {{ e.requiresApproval ? 'Required' : 'Auto' }}</small>
+            <small>Provider Protection: {{ e.requiresProviderProtection ? 'Required' : 'Optional' }}</small>
+            <small>Quality Gate: {{ e.enforceQualityGate ? 'Enforced' : 'Bypassed' }}</small>
+          </div>
+        }
+      </div>
+    </div>
+
+    <div class="two-col-grid mb-4">
+      <div class="card">
+        <h3>Deployments</h3>
+        @if (deployments.length === 0) {
+          <p class="muted">No deployments recorded.</p>
+        } @else {
+          <table class="data-table">
+            <thead><tr><th>Env</th><th>Version</th><th>Status</th><th>Digest Verified</th><th>Actions</th></tr></thead>
+            <tbody>
+              @for (d of deployments; track d.id) {
+                <tr>
+                  <td>{{ d.environmentName }}</td>
+                  <td>{{ d.versionLabel }}</td>
+                  <td><span class="badge">{{ d.status }}</span></td>
+                  <td>{{ d.digestVerified ? 'YES' : 'NO' }}</td>
+                  <td class="actions-cell">
+                    @if (d.status === 'PENDING_APPROVAL' && d.initiatedByUserId !== currentUserId && (d.environmentName !== 'PRODUCTION' || canApproveProduction)) {
+                      <button type="button" class="btn btn-primary btn-sm" (click)="approveDeployment(d, true)">Approve</button>
+                      <button type="button" class="btn btn-danger btn-sm" (click)="approveDeployment(d, false)">Reject</button>
+                    }
+                  </td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        }
+      </div>
+
+      <div class="card">
+        <h3>Release History</h3>
+        @if (releases.length === 0) {
+          <p class="muted">No releases recorded yet.</p>
+        } @else {
+          <table class="data-table">
+            <thead><tr><th>Version</th><th>Digest</th><th>Status</th><th>Released By</th></tr></thead>
+            <tbody>
+              @for (r of releases; track r.id) {
+                <tr>
+                  <td>{{ r.version }}</td>
+                  <td><code>{{ r.imageDigest ? (r.imageDigest | slice:0:20) + '...' : 'N/A' }}</code></td>
+                  <td><span class="badge">{{ r.status }}</span></td>
+                  <td>{{ r.releasedByUserId }}</td>
+                </tr>
+              }
+            </tbody>
+          </table>
+        }
+      </div>
+    </div>
+
+    <div class="card">
+      <h3>Rollback History</h3>
+      @if (rollbacks.length === 0) {
+        <p class="muted">No rollbacks executed.</p>
+      } @else {
+        <table class="data-table">
+          <thead><tr><th>ID</th><th>Target Release</th><th>Target Digest</th><th>Restored Digest Verified</th><th>Status</th><th>Reason</th></tr></thead>
+          <tbody>
+            @for (rb of rollbacks; track rb.id) {
+              <tr>
+                <td>#{{ rb.id }}</td>
+                <td>#{{ rb.targetReleaseId }}</td>
+                <td><code>{{ rb.targetDigest ? (rb.targetDigest | slice:0:20) + '...' : '-' }}</code></td>
+                <td>{{ rb.digestVerified ? 'YES' : 'NO' }}</td>
+                <td><span class="badge">{{ rb.status }}</span></td>
+                <td>{{ rb.reason }}</td>
+              </tr>
+            }
+          </tbody>
+        </table>
+      }
+    </div>
+  }
+</div>
