@@ -1,327 +1,693 @@
-# Development Environment
+# NeuroForge Nexus - Development Environment
 
 ## 1. Purpose
 
-This document describes the local development environment for NeuroForge Nexus, including its infrastructure, application services, configuration sources, startup order, and data persistence.
+This document describes the local development environment for NeuroForge Nexus, including the existing application infrastructure and the Milestone 3 (M3) CI/CD and DevOps platform.
 
-It is intended to help a developer reproduce the local environment without exposing private credentials or changing an existing working setup.
+The development environment uses Docker Compose for infrastructure services while the Spring Boot backend and Angular frontend run directly on the host machine.
 
-## 2. Local environment overview
+M3 extends the existing application. It does not introduce a separate authentication system, project database or independent application runtime.
 
-NeuroForge Nexus uses Docker Compose for its infrastructure dependencies. The Spring Boot backend and Angular frontend run directly on the development machine.
+This document covers:
 
-| Component | Technology | Local access |
+- Local infrastructure and application topology.
+- Environment configuration and secrets.
+- PostgreSQL database selection and Flyway migrations.
+- Keycloak authentication and frontend callback routing.
+- Backend and frontend startup.
+- M3 provider configuration.
+- Runtime verification boundaries.
+- Safe shutdown and persistence.
+
+## 2. Technology and runtime overview
+
+| Component | Technology / version | Local responsibility |
 |---|---|---|
-| Frontend | Angular 20 | `http://localhost:4200` |
-| Backend | Spring Boot | `http://localhost:8081` |
-| API base path | REST API | `http://localhost:8081/api/v1` |
-| Identity provider | Keycloak 26.0.7 | Browser-facing URL: `http://localhost:4200/auth` |
-| PostgreSQL | PostgreSQL 16 | Host port `5433` |
-
-The local environment consists of:
-
-- One PostgreSQL database container.
-- One Keycloak container.
-- One one-shot Keycloak bootstrap container.
-- One Spring Boot backend process running on the host.
-- One Angular development server running on the host.
-
-The backend and frontend are not started as Docker Compose services in this setup.
-
-## 3. Infrastructure architecture
-
-### 3.1 PostgreSQL
-
-Docker Compose runs PostgreSQL using `postgres:16-alpine`.
-
-| Setting | Configuration |
-|---|---|
-| Container name | `nexus-postgres` |
-| Container port | `5432` |
-| Default host port | `5433` |
-| Database | `neuroforge` |
-| Persistent volume | `nexus-postgres-data` |
-| Network | `nexus-network` |
-
-The database is shared by the application and Keycloak, with separate schemas:
-
-- `neuroforge`: application data.
-- `keycloak`: Keycloak identity-provider data.
-
-The Keycloak schema initialization script is mounted from `keycloak/init-keycloak-schema.sql`.
-
-The host-run Spring Boot backend connects through the published PostgreSQL host port. Keycloak connects to PostgreSQL through the Compose service hostname and internal container port.
-
-For the current single-database topology, the PostgreSQL password used by the backend and the Keycloak database connection must be consistent. The Compose configuration exposes these as `POSTGRES_PASSWORD` and `KC_DB_PASSWORD`; configure them with the same database password.
-
-### 3.2 Keycloak
-
-Docker Compose builds and runs the custom Keycloak image:
-
-- Base Keycloak version: `26.0.7`.
-- Custom image: `neuroforge-keycloak:26.0.7-brevo`.
-- Dockerfile: `keycloak/email-sender-brevo/Dockerfile`.
-- Custom email provider source: `keycloak/email-sender-brevo/`.
-
-Keycloak is configured with:
-
-- Realm: `neuroforge-nexus`.
-- Frontend public client: `neuroforge-client`.
-- HTTP container port: `8080`.
-- Relative path: `/auth`.
-- Browser-facing hostname: `http://localhost:4200/auth`.
-- PostgreSQL schema: `keycloak`.
-
-The realm configuration is mounted from `keycloak/realm-config.json` and imported when Keycloak starts with `--import-realm`.
-
-The import option provides startup-time realm import behavior. It should not be interpreted as continuous synchronization of every existing realm setting with the JSON file.
-
-### 3.3 Keycloak bootstrap container
-
-The `keycloak-bootstrap` Compose service is a separate, one-shot container. It waits for Keycloak's health check and then runs `keycloak/bootstrap.sh`.
-
-Its responsibilities are distinct from the Spring Boot initial-administrator bootstrap. The script configures Keycloak-side clients and related integration settings, including the backend and notice-scheduler client credentials.
-
-The container is configured to run once and does not represent a continuously running application service.
-
-### 3.4 Application services
-
-The Spring Boot backend runs on the host, normally at `http://localhost:8081`.
-
-The Angular development server runs on the host, normally at `http://localhost:4200`.
-
-The frontend obtains its runtime URLs and Keycloak client configuration from:
-
-`frontend/src/assets/config.json`
-
-The Angular development proxy is configured in:
-
-`frontend/src/proxy.conf.json`
-
-## 4. Keycloak URL and authentication routing
-
-The browser-facing Keycloak base URL is:
-
-`http://localhost:4200/auth`
-
-The frontend uses this URL from `config.json`. The Angular development server proxies requests under `/auth` to the Keycloak container at `http://localhost:8082`, preserving the `/auth` path.
-
-The relevant local URLs are:
-
-| Purpose | URL |
-|---|---|
-| Browser-facing Keycloak base | `http://localhost:4200/auth` |
-| Internal Docker Keycloak base | `http://keycloak:8080/auth` |
-| Host-published Keycloak base | `http://localhost:8082/auth` |
-| Backend JWT issuer default | `http://localhost:4200/auth/realms/neuroforge-nexus` |
-| Backend direct JWKS default | `http://localhost:8082/auth/realms/neuroforge-nexus/protocol/openid-connect/certs` |
-
-The host-run backend uses the host-published Keycloak URL for direct JWKS retrieval. It must not use the Docker-only service hostname `keycloak` because the backend runs outside the Compose network.
-
-The issuer and JWKS values are independently configurable through `KEYCLOAK_ISSUER_URI` and `KEYCLOAK_JWKS_URI`. The issuer configured in the backend must match the `iss` claim in access tokens. The JWKS URL must resolve to the signing keys for that issuer.
-
-These URLs describe the intended local configuration. The actual discovery document, token issuer claim, and endpoint responses require a running Keycloak instance to verify.
-
-### 4.1 Frontend authentication configuration
-
-The checked-in `frontend/src/assets/config.json` provides:
-
-- Keycloak base URL.
-- Realm name.
-- Public client ID.
-- Backend API base URL.
-
-The frontend uses the public Keycloak client with Authorization Code Flow and PKCE. The client is not configured to use a frontend client secret.
-
-The browser reaches Keycloak through the Angular `/auth` proxy during local development. The proxy forwards the path to the Keycloak host port without removing the `/auth` prefix.
-
-### 4.2 Backend token validation
-
-The backend validates JWT access tokens using the configured issuer and JWKS endpoint. It also validates the configured audience.
-
-Application authorization roles are resolved from the application's PostgreSQL data. The frontend must not be treated as the authority for application roles.
-
-## 5. Environment configuration
-
-### 5.1 Local `.env`
-
-The root `.env` supplies local configuration to Docker Compose and the backend startup workflow.
-
-It contains private credentials and environment-specific values. It must remain untracked and must not be committed, copied into documentation, or shared in logs or screenshots.
-
-Do not replace or regenerate a working `.env` merely to match the example template. Preserve existing local credentials and values unless a deliberate configuration change is required.
-
-### 5.2 `.env.example`
-
-The root `.env.example` is the safe reference template for the variables consumed by the repository's local startup and application configuration.
-
-It is not a copy of a developer's actual `.env`. Placeholder values must be replaced with locally configured values before starting services that require them.
-
-The template is organized around the following groups:
-
-- PostgreSQL connection and host-port settings.
-- Keycloak container and bootstrap credentials.
-- Backend ports and authentication configuration.
-- Initial-administrator bootstrap settings.
-- Deactivation, notice-period, and email-outbox policies.
-- Brevo email integration.
-- Admin-transfer invitation encryption.
-
-For the current Compose topology:
-
-- `POSTGRES_PASSWORD` is used by the PostgreSQL container and the backend datasource.
-- `KC_DB_PASSWORD` is used by Keycloak's PostgreSQL connection and must match the same database password.
-- `KEYCLOAK_ADMIN_PASSWORD` is required for Keycloak's bootstrap administrator.
-- `KEYCLOAK_ADMIN_CLIENT_SECRET` must match the configured confidential backend client.
-- `NOTICE_TIMER_CLIENT_SECRET` must match the configured notice-scheduler client.
-
-The backend's deactivation polling interval is configured in milliseconds through `DEACTIVATION_POLL_INTERVAL_MS`.
-
-`ADMIN_TRANSFER_ENCRYPTION_KEY` must contain valid base64-encoded 32-byte key material before admin-transfer invitation encryption can operate. A placeholder in `.env.example` is not usable key material. Generate and keep the actual key privately; do not commit it.
-
-Brevo settings are needed when the corresponding email delivery or webhook functionality is used. A successful application startup does not by itself prove that email delivery is configured.
-
-### 5.3 Configuration sources that are not root `.env` settings
-
-Not every setting belongs in the root `.env.example`.
-
-- Angular browser runtime configuration is supplied by `frontend/src/assets/config.json`.
-- Angular development proxy behavior is supplied by `frontend/src/proxy.conf.json`.
-- Keycloak container settings such as its relative path, hostname, database type, and proxy-header behavior are fixed directly in `docker-compose.yml` in the current setup.
-- Azure Function settings are configured as Azure Function App settings and through the Bicep deployment. They are not local Spring Boot or Docker Compose settings.
-
-Changing a root `.env` value does not automatically rewrite the Angular static runtime JSON or the Azure Function App configuration.
-
-## 6. Startup order
-
-Start the local environment in dependency order.
-
-### Step 1: Start infrastructure
-
-From the repository root, start the Compose services:
-
-```powershell
-docker compose up -d --build
+| Backend | Java 25, Spring Boot 4.2.0 | REST APIs, business logic, persistence and provider integrations |
+| Frontend | Angular 20.3.35 | Application interface and M3 operations dashboard |
+| Database | PostgreSQL 16 | Application and Keycloak persistence |
+| Authentication | Keycloak 26.0.7 | Employee authentication and identity |
+| Database migration | Flyway 12.11.0 | Ordered schema migration |
+| ORM | Hibernate, Spring Boot managed | JPA persistence and entity mapping |
+| Messaging | Kafka 3.9.0 | Existing M2 event infrastructure |
+| Frontend testing | Karma / Jasmine | Component, service, guard and router tests |
+| Backend testing | JUnit | Backend unit and integration tests |
+
+The repository also contains Azure Functions and existing email infrastructure. These remain part of the wider application but are not direct dependencies of the current M3 build-reconciliation path.
+
+## 3. Local runtime architecture
+
+The local environment separates infrastructure services from the application processes.
+
+### 3.1 Infrastructure services
+
+Docker Compose provides the infrastructure required by the application:
+
+- PostgreSQL 16.
+- Keycloak 26.0.7.
+- Keycloak bootstrap service.
+- Kafka 3.9.0.
+- Persistent database and messaging volumes.
+- Shared Docker network.
+
+The custom Keycloak image includes the existing Brevo email-provider extension.
+
+### 3.2 Host-run application processes
+
+| Application | Local port | Runtime |
+|---|---:|---|
+| Spring Boot backend | 8081 | Host machine |
+| Angular development server | 4200 | Host machine |
+| Keycloak | 8082 | Docker |
+| PostgreSQL | 5433 | Docker |
+
+The backend connects to PostgreSQL through the host-accessible database port. Angular communicates with the backend through its configured API base URL.
+
+The frontend also uses the development proxy configuration for the Keycloak authentication path. This supports the local authentication flow without requiring the browser to communicate directly with every internal service address.
+
+### 3.3 High-level topology
+
+```text
+                         Browser
+                            |
+                     Angular :4200
+                            |
+                 +----------+----------+
+                 |                     |
+             Backend API          /auth proxy
+                 |                     |
+          Spring Boot :8081       Keycloak :8082
+                 |                     |
+                 +----------+----------+
+                            |
+                       PostgreSQL
+                         :5433
+                            |
+                    Docker persistence
+
+                  Kafka : Docker network
 ```
 
-This starts PostgreSQL and Keycloak, and runs the Keycloak bootstrap service after Keycloak becomes healthy.
+The diagram represents the local development topology. It does not imply that every M3 provider integration is deployed or executed through Docker Compose.
 
-Check service status:
+## 4. Repository configuration files
 
-```powershell
-docker compose ps
-```
-
-Wait for PostgreSQL and Keycloak health checks to pass before starting the backend.
-
-### Step 2: Start the backend
-
-Use the repository's backend startup script:
-
-```powershell
-.\scripts\start-backend.ps1
-```
-
-The script loads the root `.env` before starting Maven and supports the configured initial-administrator bootstrap mode.
-
-The backend uses the host PostgreSQL and Keycloak endpoints, not Compose-only DNS names.
-
-### Step 3: Start the frontend
-
-In a separate PowerShell terminal:
-
-```powershell
-cd frontend
-npm install
-npm start
-```
-
-The Angular development server uses port `4200` and the configured development proxy.
-
-If dependencies are already installed, `npm install` is not normally needed on every start.
-
-## 7. Persistence and safe shutdown
-
-PostgreSQL data is persisted in the named Docker volume:
-
-`nexus-postgres-data`
-
-Stopping containers does not delete this volume.
-
-Common commands:
-
-Stop running Compose services:
-
-```powershell
-docker compose stop
-```
-
-Stop and remove Compose containers and network while preserving named volumes:
-
-```powershell
-docker compose down
-```
-
-Remove Compose containers, network, and named volumes:
-
-```powershell
-docker compose down -v
-```
-
-**Warning:** `docker compose down -v` deletes the PostgreSQL volume and its persisted database data. Do not use it as a routine troubleshooting or restart command.
-
-The Keycloak realm and application records are stored in PostgreSQL. Removing the database volume can therefore remove both application and identity-provider data.
-
-## 8. Local configuration versus deployment
-
-This document describes the local development topology. It does not define a production deployment.
-
-Production deployment requires environment-specific decisions for:
-
-- Public HTTPS hostnames and trusted proxy configuration.
-- Database hosting, credentials, backups, and network access.
-- Keycloak hostname and issuer configuration.
-- Secret storage and rotation.
-- Email provider credentials and sender-domain configuration.
-- Backend and frontend hosting.
-- Azure Function App settings, managed identity, and Key Vault references.
-
-Do not copy local `localhost` URLs into a deployed environment.
-
-The notice-termination timer is deployed separately as an Azure Function. Its application settings include the Keycloak base URL, realm, scheduler client ID and secret, backend termination API URL, and timer schedule. The Bicep deployment also configures Azure Functions host/runtime and identity-based storage settings. These Azure settings are managed through the Azure deployment configuration, not the root local `.env.example`.
-
-## 9. Configuration files
+The following files participate in the local environment.
 
 | File | Responsibility |
 |---|---|
-| `docker-compose.yml` | Local PostgreSQL, Keycloak, bootstrap container, ports, volumes, and network |
-| `.env.example` | Safe template for consumed local environment variables |
-| `.env` | Private local environment configuration; do not commit |
-| `keycloak/realm-config.json` | Keycloak realm import configuration |
-| `keycloak/bootstrap.sh` | Keycloak-side client and integration bootstrap |
-| `keycloak/init-keycloak-schema.sql` | Keycloak PostgreSQL schema initialization |
-| `frontend/src/assets/config.json` | Angular runtime API and Keycloak configuration |
-| `frontend/src/proxy.conf.json` | Angular development proxy |
-| `backend/src/main/resources/application.yml` | Spring Boot configuration and environment-variable defaults |
-| `scripts/start-backend.ps1` | Loads local environment and starts backend |
-| `scripts/bootstrap-initial-admin.ps1` | Initial-administrator bootstrap workflow |
-| `infra/azure/notice-termination-timer.bicep` | Azure timer infrastructure and app settings |
+| `docker-compose.yml` | Defines infrastructure services, ports, networks and persistent volumes |
+| `.env.example` | Documents the local environment configuration template |
+| `.env` | Contains private local environment values |
+| `backend/src/main/resources/application.yml` | Backend datasource, Flyway, Hibernate, security and application configuration |
+| `frontend/src/assets/config.json` | Frontend runtime API and Keycloak configuration |
+| `frontend/src/proxy.conf.json` | Angular development proxy configuration |
+| `keycloak/realm-config.json` | Keycloak realm and client configuration |
+| `keycloak/bootstrap.sh` | Keycloak bootstrap and service-account configuration |
+| `keycloak/init-keycloak-schema.sql` | Initializes the separate Keycloak database schema |
+| `scripts/start-backend.ps1` | Validates local backend prerequisites and starts Spring Boot |
+| `scripts/start-frontend.ps1` | Checks frontend dependencies and starts Angular |
+| `scripts/bootstrap-initial-admin.ps1` | Existing administrator bootstrap workflow |
 
-## 10. Verification boundaries
+The actual values in `.env` and other private configuration files must remain local.
 
-Configuration files describe intended settings; they do not prove that every integration is currently reachable.
+Do not copy private credentials, encryption keys, access tokens or provider secrets into documentation, screenshots, Git commits or issue reports.
 
-The following require a running environment to verify:
+## 5. Environment variables and secrets
 
-- PostgreSQL accepts connections with the configured credentials.
-- Keycloak's discovery document advertises the expected issuer and endpoints.
-- Access tokens contain the expected issuer and audience.
-- The backend can retrieve signing keys and validate tokens.
-- Keycloak bootstrap completes successfully against the configured realm.
-- Email delivery and webhook authentication work with the configured provider credentials.
-- Azure timer execution and its connection to the deployed backend work.
+### 5.1 Environment file
 
-Record runtime verification separately in the milestone verification documentation. Do not mark an integration as runtime-tested solely because its configuration is present.
+The repository provides `.env.example` as the configuration template.
+
+The local `.env` file contains the values consumed by Docker Compose and the startup tooling. It must not be committed.
+
+When a new developer configures the environment:
+
+1. Review `.env.example`.
+2. Create the local `.env` using the documented template.
+3. Supply the required local infrastructure values.
+4. Configure provider credentials only when the corresponding integration is being exercised.
+5. Keep all private values outside tracked documentation and source files.
+
+Do not assume that every Spring configuration property is automatically exposed as an entry in `.env.example`.
+
+### 5.2 M3 credential encryption
+
+M3 introduces a dedicated provider credential encryption configuration.
+
+| Setting | Purpose | Requirement |
+|---|---|---|
+| `CICD_CREDENTIAL_ENCRYPTION_KEY` | Supplies the application key used by `CredentialEncryptionService` | Must be configured with a valid Base64-encoded 32-byte key |
+
+The encryption service uses AES-256-GCM for provider credential encryption and decryption.
+
+The key is validated when the service is constructed. Consequently, a valid encryption key is required for backend startup with the current implementation, even if a developer is not actively registering a provider.
+
+Do not use a placeholder or an incorrectly sized key.
+
+The encryption key must be treated as a secret. Never commit its actual value.
+
+### 5.3 M3 provider configuration
+
+M3 configuration is represented by:
+
+`backend/src/main/java/com/neuroforge/nexus/cicd/config/CicdProperties.java`
+
+The configuration class uses the Spring configuration prefix:
+
+```text
+cicd
+```
+
+The following properties are represented in the application configuration model:
+
+| Configuration property | Consumer | Responsibility |
+|---|---|---|
+| `credentialEncryptionKey` | `CredentialEncryptionService` | Provider credential encryption |
+| `githubApiBaseUrl` | `GitHubApiClient` | GitHub API destination |
+| `githubWebBaseUrl` | `GitHubIntegrationService` | GitHub installation URL generation |
+| `githubAppSlug` | `GitHubIntegrationService` | GitHub App installation navigation |
+| `githubWebhookSecret` | `WebhookProcessingService` | Configured GitHub webhook verification fallback |
+| `reconciliationPollIntervalMs` | Reconciliation scheduler | Provider reconciliation interval |
+| `httpConnectTimeoutMs` | `OutboundConnectionGuard` | Outbound connection timeout |
+| `httpReadTimeoutMs` | `OutboundConnectionGuard` | Outbound response timeout |
+| `productionApprovalExpiryHours` | `DeploymentAndReleaseService` | Production approval expiration policy |
+
+The reconciliation interval defaults to 30 seconds.
+
+The scheduler also resolves its interval through its scheduled property expression. The scheduler configuration and `CicdProperties` must remain consistent.
+
+**Configuration documentation boundary:** The presence of a property in `CicdProperties` does not establish that a matching environment-variable entry is already present in `.env.example`. Before adding new environment-variable names to this document or the template, verify the actual Spring property binding and the deployed application configuration.
+
+### 5.4 Provider-specific credentials
+
+The following integrations require their own provider configuration when used:
+
+- GitHub App installation and authorization.
+- GitHub webhook verification.
+- Jenkins connection and authentication.
+- SonarQube connection and project association.
+- Container registry authentication and repository access.
+
+These credentials are managed through the M3 provider connection functionality and the associated encrypted persistence model.
+
+They should not be confused with the local infrastructure credentials used to start PostgreSQL or Keycloak.
+
+## 6. PostgreSQL database and migration history
+
+### 6.1 Database responsibility
+
+PostgreSQL is the persistent storage layer for the existing application and M3.
+
+The application and Keycloak use separate database schemas. Keycloak initialization is supported by:
+
+`keycloak/init-keycloak-schema.sql`
+
+The Spring Boot backend uses the application datasource configured in:
+
+`backend/src/main/resources/application.yml`
+
+The local database connection must point to the intended NeuroForge application database.
+
+Before starting the backend, verify the selected database name and port. A successful PostgreSQL connection alone does not establish that the backend is connected to the intended database.
+
+### 6.2 Flyway migration history
+
+The repository contains the ordered migration history from V1 through V15.
+
+| Migration range | Responsibility |
+|---|---|
+| V1-V8 | Existing application foundation and M1/M2 persistence |
+| V9-V14 | Historical M3 schema generation and subsequent remediation |
+| V15 | Current M3 CI/CD and DevOps persistence model |
+
+The migration files must remain in the repository and must not be removed merely because the current application uses the V15 schema.
+
+### 6.3 Historical M3 schema: V9-V14
+
+The historical M3 migration sequence introduced the earlier CI/CD schema and subsequent lifecycle, correlation and compatibility changes.
+
+The historical schema contains 14 tables.
+
+These migrations preserve the ordered database history and the earlier M3 database generation.
+
+V11 is an empty migration that was successfully applied historically. Its empty content and checksum are part of the established migration history.
+
+**V11 must remain unchanged.**
+
+### 6.4 Current M3 schema: V15
+
+The current M3 implementation uses the schema introduced by:
+
+`V15__milestone3_cicd_devops_platform.sql`
+
+V15 creates the current 19-table M3 model, including:
+
+- Provider connections and GitHub App installations.
+- Repository integrations and contributors.
+- Pipeline configurations and revisions.
+- Logical builds and individual build attempts.
+- Pipeline stages and webhook events.
+- SonarQube project associations and analyses.
+- Container image repositories and images.
+- Environments, deployments and approvals.
+- Releases and rollbacks.
+
+The current Java JPA entities map to this V15 model.
+
+The distinction between historical and current schema generations is important:
+
+```text
+Existing application foundation
+             |
+           V1-V8
+             |
+     Historical M3 schema
+           V9-V14
+             |
+     Current M3 schema
+             |
+            V15
+             |
+    Current M3 JPA entities
+```
+
+The historical M3 tables are not interchangeable with the current V15 tables. Do not describe the current 19-table model as though it were created by V9.
+
+### 6.5 Migration verification boundary
+
+Previous database investigations reported that all 15 migration checksums matched across the two investigated PostgreSQL databases.
+
+The 24 December 2026 repository inventory also recorded that the local migration checksums were consistent with those earlier results.
+
+However, the inventory itself did not connect to PostgreSQL or execute Flyway.
+
+The following are separate forms of evidence:
+
+- Migration file presence in the repository.
+- Local migration checksum calculation.
+- Flyway history recorded in a database.
+- Successful migration execution against a database.
+- Hibernate entity compatibility with the resulting schema.
+
+A test that disables Flyway and uses Hibernate `create-drop` does not independently verify the PostgreSQL migration sequence.
+
+For database changes, verify the actual target database and migration history rather than relying only on application startup or H2-based tests.
+
+## 7. Keycloak authentication
+
+### 7.1 Authentication architecture
+
+Keycloak provides authentication for NeuroForge Nexus.
+
+The existing application security configuration validates JWTs and applies application-level authorization.
+
+Relevant infrastructure includes:
+
+- `keycloak/realm-config.json`
+- `keycloak/bootstrap.sh`
+- `frontend/src/assets/config.json`
+- `frontend/src/proxy.conf.json`
+- `frontend/src/app/core/auth/keycloak.service.ts`
+- `backend/src/main/java/com/neuroforge/nexus/security/SecurityConfiguration.java`
+- `backend/src/main/java/com/neuroforge/nexus/security/AccessService.java`
+
+The frontend initializes Keycloak using runtime configuration. Authenticated API requests use the existing JWT interceptor.
+
+### 7.2 M3 identity and authorization
+
+M3 reuses the existing NeuroForge employee and project model.
+
+The authenticated Keycloak subject is the identity used to resolve the application user. Email is a communication field and must not be treated as the immutable user identity.
+
+M3 authorization also uses existing project ownership, project membership and application roles.
+
+The M3 access service applies operation-specific checks for provider registration, pipeline configuration, build execution, recovery and deployment decisions.
+
+### 7.3 GitHub App callback routing
+
+The M3 GitHub App installation flow requires the browser to return to the application after GitHub authorization.
+
+The Angular application includes callback-preservation logic in its authentication guard and login component.
+
+The callback destination is preserved while authentication takes place and restored after successful login.
+
+The `/cicd` route is protected by authentication and the existing M3 role restrictions.
+
+The development proxy is therefore part of the local authentication flow, not merely a convenience for ordinary API requests.
+
+The Angular callback-routing correction was covered by router regression tests. However, a complete live GitHub App, Keycloak and backend authorization round trip was not performed during the reported M3 Hibernate verification.
+
+## 8. Local startup procedure
+
+Use the repository startup scripts and the existing Docker Compose configuration. Do not substitute guessed service names or configuration values.
+
+### 8.1 Prerequisites
+
+Before starting the environment, verify:
+
+- Java 25 is installed and available to the terminal.
+- Maven is available through the backend build configuration.
+- Node.js and npm satisfy the frontend project requirements.
+- Docker Desktop is running.
+- Docker Compose is available.
+- The local `.env` file exists and contains the required infrastructure configuration.
+- The intended PostgreSQL database is available.
+- The M3 credential encryption key is valid.
+
+### 8.2 Start infrastructure
+
+Start the Docker Compose infrastructure using the repository's Compose configuration.
+
+Wait for PostgreSQL and Keycloak to become healthy and for the Keycloak bootstrap process to complete.
+
+Do not start the backend while the required database or authentication infrastructure is still initializing.
+
+### 8.3 Verify the database target
+
+Before starting Spring Boot:
+
+1. Confirm that PostgreSQL is reachable through the configured local port.
+2. Confirm the intended application database name.
+3. Confirm the application datasource configuration.
+4. Check the Flyway migration history for that database.
+5. Ensure the database contains the expected migration lineage.
+
+This step is especially important when multiple NeuroForge databases or restored database copies exist locally.
+
+### 8.4 Start the backend
+
+Use:
+
+`scripts/start-backend.ps1`
+
+The script validates local backend prerequisites, invokes the administrator bootstrap handling where applicable and starts the Spring Boot application through Maven.
+
+Verify that:
+
+- Spring Boot starts successfully.
+- The intended PostgreSQL database is used.
+- Flyway completes without migration errors.
+- Hibernate can validate the mapped schema.
+- Keycloak authentication configuration is available.
+- M3 configuration validation succeeds.
+
+### 8.5 Start the frontend
+
+Use:
+
+`scripts/start-frontend.ps1`
+
+The script checks frontend dependency availability and starts the Angular development server.
+
+Open the local application through the configured frontend address:
+
+`http://localhost:4200`
+
+Verify that:
+
+- The Angular application loads.
+- Keycloak authentication works.
+- The authenticated session is restored.
+- The backend API is reachable.
+- The application displays the expected navigation for the authenticated role.
+
+### 8.6 Access the M3 dashboard
+
+After authentication, access the CI/CD dashboard through the `/cicd` route.
+
+The dashboard uses the existing project API to obtain the user's accessible projects.
+
+M3 resources are then loaded through the CI/CD API service.
+
+The dashboard also loads supplementary quality, image and deployment resources during project refresh. The environment-list operation can create default project environments when none exist. Consequently, refreshing the dashboard may have a database side effect.
+
+## 9. M3 provider integration configuration
+
+### 9.1 GitHub App and GitHub Actions
+
+The GitHub integration uses:
+
+- GitHub App authorization.
+- Installation identity and installation tokens.
+- Repository registration.
+- Immutable GitHub repository identity.
+- Pipeline configuration.
+- Workflow dispatch.
+- Build-attempt correlation.
+- Provider run discovery and reconciliation.
+
+The GitHub workflow correlation UUID connects the NeuroForge build attempt to the provider execution.
+
+The application distinguishes provider acceptance from confirmed execution identity and terminal execution status.
+
+A successful dispatch response does not, by itself, establish that the workflow has completed successfully.
+
+The current demonstrated GitHub execution and reconciliation path is separate from simply having a workflow file in the repository.
+
+### 9.2 Jenkins
+
+The Jenkins integration provides application-side provider connectivity, job discovery, parameter handling, dispatch and reconciliation.
+
+The repository also contains a `Jenkinsfile` with backend testing and optional SonarQube and OCI publishing stages.
+
+The Java integration being wired into the application does not establish that the repository Jenkinsfile has completed a live Jenkins execution.
+
+### 9.3 SonarQube
+
+The M3 implementation includes:
+
+- SonarQube connection handling.
+- Project associations.
+- Analysis persistence.
+- Compute-engine task lookup.
+- Quality-gate evaluation.
+- Quality metrics.
+
+Automatic correlation of a live SonarQube analysis to a specific NeuroForge build attempt remains a separate verification requirement.
+
+### 9.4 Docker and OCI registries
+
+M3 includes registry discovery, tag enumeration, manifest retrieval and immutable digest validation.
+
+The repository also contains a backend Dockerfile and separate OCI publishing definitions.
+
+The backend Dockerfile is not consumed by the current local Compose topology. Its presence does not mean that the backend is automatically containerized during ordinary local development.
+
+Automatic reporting of a published OCI digest from the pipeline to NeuroForge must be verified independently.
+
+### 9.5 Deployment, releases and rollbacks
+
+The M3 deployment and release service models environment policies, approvals, deployment records, release decisions and rollback records.
+
+These domain operations should not be interpreted as proof of an external deployment or rollback execution.
+
+In particular, the digest verification behavior requires technical review. The current implementation has been identified as capable of marking deployment or rollback verification successful when an expected digest is absent. Do not treat the presence of a `digestVerified` flag as sufficient evidence of strict digest verification.
+
+## 10. Local versus external execution
+
+The local development environment provides the application infrastructure and the ability to develop and test provider integrations.
+
+The following distinctions must remain explicit:
+
+| Capability | What local configuration establishes | What requires separate verification |
+|---|---|---|
+| GitHub App | Application integration and configuration | Actual App installation and authorization |
+| GitHub Actions | Workflow and dispatch integration | Successful provider execution and reconciliation |
+| Jenkins | Java client and pipeline definition | Live Jenkins execution |
+| SonarQube | Client, association and analysis persistence | Automatic live analysis correlation |
+| OCI registry | Registry client and image persistence | Successful publishing and digest reporting |
+| Deployment | Environment, approval and deployment records | Actual external deployment |
+| Rollback | Rollback records and verification logic | Actual restoration and verified target digest |
+
+Do not describe a provider capability as operationally verified solely because its Java client, configuration class, workflow definition or database entity exists.
+
+## 11. Testing and verification
+
+### 11.1 Backend tests
+
+The backend uses JUnit tests for the existing application and M3.
+
+M3 test coverage includes:
+
+- Credential encryption and outbound URL restrictions.
+- Webhook signature validation.
+- GitHub installation callback handling.
+- Repository registration validation.
+- Build-attempt correlation.
+- Provider run discovery.
+- Reconciliation and recovery.
+- Hibernate fetch-plan behavior.
+- Dashboard aggregation.
+- Scheduler failure isolation.
+
+Several M3 Spring-based integration tests disable Flyway and use Hibernate-generated schemas with `create-drop`.
+
+These tests provide application-level verification but do not independently establish the correctness of the complete PostgreSQL migration history.
+
+The Codex implementation report dated 24 December 2026 recorded the following results for the Hibernate fetch-plan correction:
+
+| Verification | Reported result |
+|---|---|
+| Focused M3 tests | 26/26 passed |
+| Complete backend suite | 99 passed, 1 failed |
+| Maven packaging | Successful |
+| PostgreSQL-backed fetch-plan tests | Passed |
+| Live backend restart | Not performed |
+
+The single complete-suite failure was:
+
+`SprintAndTaskWorkflowTest.dashboardCalculatesMetricsSafelyForEmptyAndPopulatedSprints`
+
+The reported assertion was:
+
+```text
+expected: <5> but was: <0>
+```
+
+Codex reported reproducing the identical failure against the unmodified pre-change source. M2 remained outside the scope of the M3 correction.
+
+These are historical verification results, not a claim that the tests were executed during every subsequent environment audit.
+
+### 11.2 Frontend tests
+
+The Angular project uses Karma and Jasmine.
+
+Relevant M3 coverage includes:
+
+- Dashboard behavior.
+- API service requests.
+- Authentication guard behavior.
+- GitHub callback preservation.
+- Login destination restoration.
+- Application route authorization.
+
+The 24 December 2026 audit recorded previously observed results of 54 passing frontend tests and no failures.
+
+The authentication callback and router regression tests were separately recorded as 8/8 passing.
+
+These results were historical verification results. The frontend suite was not rerun as part of the M3 Hibernate fetch-plan correction, and no frontend changes were required for that correction.
+
+### 11.3 Database and Hibernate verification
+
+The M3 Hibernate fetch-plan investigation was tested using PostgreSQL 16.16 and Hibernate 7.4.15.Final.
+
+The original oversized SELECT was reproduced against PostgreSQL, and the corrected provider-specific fetch plans were verified through isolated PostgreSQL-backed tests.
+
+The reported SQL measurements were:
+
+| Operation | SELECT expressions |
+|---|---:|
+| Original attempt lookup | 2,358 |
+| PostgreSQL limit | 1,664 |
+| Corrected ordinary attempt lookup | 898 |
+| GitHub reconciliation | 147 |
+| Jenkins reconciliation | 113 |
+| Reconciliation routing | 2 |
+| Scheduler ID retrieval | 1 |
+| Dashboard duration aggregate | 1 |
+
+Detailed implementation findings, SQL measurements and the HTTP 404 investigation are preserved in:
+
+`docs/milestones/milestone-three/M3_CODEX_IMPLEMENTATION_AND_VERIFICATION_REPORT.md`
+
+Database verification should distinguish:
+
+1. Migration checksum consistency.
+2. Successful Flyway migration execution.
+3. Actual PostgreSQL schema structure.
+4. JPA mapping compatibility.
+5. Runtime application behavior.
+
+H2-based integration tests must not be presented as PostgreSQL migration verification.
+
+### 11.4 Provider verification
+
+A provider integration should be described as verified only when the corresponding provider interaction and its resulting NeuroForge state have been observed.
+
+For GitHub Actions, this includes successful dispatch, provider run identity resolution, reconciliation, persisted execution status and corresponding dashboard presentation.
+
+For Jenkins, SonarQube, OCI publishing, deployment and rollback, the equivalent provider-specific evidence must be recorded separately.
+
+The Codex M3 reconciliation tests used mocked GitHub and Jenkins provider APIs. They establish tested application behavior, not live external provider execution.
+
+### 11.5 Runtime verification boundary
+
+The corrected Hibernate implementation was tested and packaged in an isolated working copy.
+
+The existing backend process was deliberately left running. Therefore, the reported successful test and packaging results do not establish that the corrected source was deployed to the running application.
+
+The outstanding operational steps include:
+
+1. Review the complete implementation diff.
+2. Verify the active Spring profile of the existing Windows process.
+3. Restart the backend using the corrected source after authorization.
+4. Verify the authenticated M3 dashboard response.
+5. Verify persisted database state.
+6. Investigate the existing queued attempt without causing duplicate provider execution.
+7. Verify real GitHub Actions and Jenkins provider responses.
+
+No live reconciliation request, provider dispatch, deployment, rollback, database migration or service restart was reported during the Codex verification session.
+
+## 12. Safe shutdown and persistence
+
+When stopping the local environment:
+
+1. Stop the Angular development server.
+2. Stop the Spring Boot backend.
+3. Stop the Docker Compose services using the repository's normal shutdown procedure.
+4. Preserve the configured PostgreSQL and Keycloak volumes.
+
+Avoid commands that remove persistent volumes unless database destruction is explicitly intended.
+
+The `.env` file and local provider credentials must remain protected.
+
+Do not treat generated reports, IDE files, Maven output or Angular caches as database backups.
+
+A database backup must be created and verified independently before destructive database operations.
+
+## 13. Configuration and maintenance boundaries
+
+The following rules apply when changing the development environment:
+
+- Preserve the existing V1-V8 migration history.
+- Preserve the historical M3 V9-V14 migration sequence.
+- Preserve the empty, successfully applied V11 migration.
+- Preserve V15 as the migration introducing the current M3 schema.
+- Do not attribute the current 19-table M3 model to V9.
+- Do not introduce environment-variable names without verifying their actual binding.
+- Do not expose private `.env` values in documentation or commits.
+- Do not assume that every provider integration has been live-tested.
+- Do not assume that the local Compose configuration starts the backend or frontend.
+- Keep the local development topology distinct from deployment infrastructure.
+- Keep M1/M2 troubleshooting history separate from M3 troubleshooting history.
+- Distinguish Codex-generated implementation reports from independently verified runtime evidence.
+- Preserve original investigation artifacts separately from the articulated engineering documentation.
+
+## 14. Related documentation
+
+| Document | Subject |
+|---|---|
+| `README.md` | Project introduction and entry point |
+| `docs/KEYCLOAK_CONFIGURATION.md` | Authentication and Keycloak configuration |
+| `docs/milestones/milestone-three/M3_ARCHITECTURE_DECISION_RECORD.md` | M3 architectural decisions and constraints |
+| `docs/milestones/milestone-three/M3_BACKEND_AND_DATABASE.md` | M3 backend structure and database design |
+| `docs/milestones/milestone-three/M3_IMPLEMENTATION_OVERVIEW.md` | M3 implementation architecture and workflow |
+| `docs/milestones/milestone-three/M3_INTEGRATIONS_AND_API.md` | Provider integrations and REST API contracts |
+| `docs/milestones/milestone-three/M3_SECURITY_AND_SETUP.md` | M3 security and provider setup |
+| `docs/milestones/milestone-three/M3_VERIFICATION_AND_TRACEABILITY.md` | Verification evidence and implementation traceability |
+| `docs/milestones/milestone-three/M3_CODEX_IMPLEMENTATION_AND_VERIFICATION_REPORT.md` | Codex-generated M3 implementation investigation, PostgreSQL evidence, corrective changes and verification results |
+| `docs/debugging/MILESTONE_THREE_DEBUGGING_DOCKER_COMPOSE_ENV_PARSING.md` | Docker Compose multiline environment-variable troubleshooting |
+| `docs/engineering-governance/DATABASE_ENGINEERING.md` | Database migration and engineering standards |
+| `docs/debugging/MILESTONE_ONE_DEBUGGING.md` | M1 debugging history |
+
+---
+
+**Document scope:** Local development environment and M3 configuration.
+
+**Verification principle:** Configuration presence, source-code implementation, automated test results, database migration evidence and live provider execution are distinct forms of engineering evidence. They must be documented separately.
+
+---
 
 ## Author
 
