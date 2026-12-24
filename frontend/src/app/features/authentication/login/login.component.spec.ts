@@ -82,6 +82,7 @@ describe('LoginComponent', () => {
   });
 
   it('redirects to dashboard when already authenticated', async () => {
+    sessionStorage.clear();
     const keycloak = jasmine.createSpyObj<KeycloakService>('KeycloakService', ['login']);
     const authState = jasmine.createSpyObj<AuthStateService>('AuthStateService', ['isAuthenticated']);
     const router = jasmine.createSpyObj<Router>('Router', ['navigateByUrl']);
@@ -99,5 +100,27 @@ describe('LoginComponent', () => {
 
     expect(keycloak.login).not.toHaveBeenCalled();
     expect(router.navigateByUrl).toHaveBeenCalledWith('/dashboard');
+  });
+
+  it('restores preserved GitHub callback URL after successful authentication', async () => {
+    const callbackUrl = '/cicd?installation_id=777&setup_action=install&state=tok-777';
+    sessionStorage.setItem('neuroforge.postLoginRedirect', callbackUrl);
+    const keycloak = jasmine.createSpyObj<KeycloakService>('KeycloakService', ['login']);
+    const authState = jasmine.createSpyObj<AuthStateService>('AuthStateService', ['isAuthenticated']);
+    const router = jasmine.createSpyObj<Router>('Router', ['navigateByUrl']);
+    authState.isAuthenticated.and.returnValue(true);
+    TestBed.configureTestingModule({
+      providers: [
+        { provide: KeycloakService, useValue: keycloak },
+        { provide: AuthStateService, useValue: authState },
+        { provide: Router, useValue: router }
+      ]
+    });
+    const component = TestBed.runInInjectionContext(() => new LoginComponent());
+
+    await component.ngOnInit();
+
+    expect(router.navigateByUrl).toHaveBeenCalledWith(callbackUrl);
+    expect(sessionStorage.getItem('neuroforge.postLoginRedirect')).toBeNull();
   });
 });

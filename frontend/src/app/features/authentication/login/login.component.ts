@@ -4,6 +4,7 @@ import { FormsModule } from '@angular/forms';
 import { Router, RouterLink } from '@angular/router';
 import { KeycloakService } from '../../../core/auth/keycloak.service';
 import { AuthStateService } from '../../../core/auth/auth-state.service';
+import { POST_LOGIN_REDIRECT_KEY } from '../../../core/guards/auth.guard';
 import { AppRole, ROLE_OPTIONS } from '../../../shared/models/role.model';
 
 @Component({
@@ -27,8 +28,22 @@ export class LoginComponent implements OnInit {
 
   ngOnInit(): void {
     if (this.authState.isAuthenticated()) {
-      void this.router.navigateByUrl('/dashboard');
+      const target = this.consumePostLoginRedirect();
+      void this.router.navigateByUrl(target ?? '/dashboard');
     }
+  }
+
+  private consumePostLoginRedirect(): string | null {
+    try {
+      const raw = sessionStorage.getItem(POST_LOGIN_REDIRECT_KEY);
+      sessionStorage.removeItem(POST_LOGIN_REDIRECT_KEY);
+      if (raw && raw.startsWith('/cicd') && !raw.startsWith('//')) {
+        return raw;
+      }
+    } catch {
+      // Ignore storage access errors
+    }
+    return null;
   }
 
   async onSubmit(): Promise<void> {
