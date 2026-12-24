@@ -357,5 +357,15 @@ That is how I want to continue building NeuroForge Nexus: AI-assisted, but user-
 ---
 
 ## Author
+
 Ramalingam Jayavelu
 Java Virtual Intern, Infosys Springboard
+
+
+Portfolio: [linga.engineer](https://linga.engineer)
+
+GitHub: [lingarobotics](https://github.com/lingarobotics)
+
+Project: [NeuroForge Nexus](https://github.com/lingarobotics/neuroforge-nexus)
+
+Email: contact@linga.engineer
