@@ -1,5 +1,6 @@
-
 name: NeuroForge Nexus CI
+
+run-name: ${{ inputs.neuroforge_correlation_uuid && format('NeuroForge {0}', inputs.neuroforge_correlation_uuid) || 'NeuroForge Nexus CI' }}
 
 on:
   push:
@@ -10,6 +11,11 @@ on:
       - release/**
   pull_request:
   workflow_dispatch:
+    inputs:
+      neuroforge_correlation_uuid:
+        description: NeuroForge BuildAttempt correlation UUID
+        required: false
+        type: string
 
 permissions:
   contents: read
@@ -40,15 +46,32 @@ jobs:
           cache-dependency-path: backend/pom.xml
 
       - name: Build and run tests
-        run: mvn -B -ntp -f backend/pom.xml verify
+        working-directory: backend
+        env:
+          NEUROFORGE_CORRELATION_UUID: ${{ inputs.neuroforge_correlation_uuid || '' }}
+        run: |
+          echo "NeuroForge correlation UUID: ${NEUROFORGE_CORRELATION_UUID:-not supplied}"
+          mvn -B -ntp verify
 
-      - name: Upload test reports
+      - name: Upload backend test reports
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: backend-test-reports
-          path: backend/target/surefire-reports/
+          path: |
+            backend/target/surefire-reports/
+            backend/target/failsafe-reports/
           if-no-files-found: ignore
+          retention-days: 14
+
+      - name: Upload JaCoCo coverage report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-jacoco-report
+          path: backend/target/site/jacoco/
+          if-no-files-found: ignore
+          retention-days: 14
 
   # ==========================================
   # FRONTEND - Angular 20 / Node 22
@@ -118,7 +141,8 @@ jobs:
           mvn -B -ntp sonar:sonar \
             -Dsonar.host.url="$SONAR_HOST_URL" \
             -Dsonar.token="$SONAR_TOKEN" \
-            -Dsonar.projectKey="$SONAR_PROJECT_KEY"
+            -Dsonar.projectKey="$SONAR_PROJECT_KEY" \
+            -Dsonar.coverage.jacoco.xmlReportPaths=target/site/jacoco/jacoco.xml
 
   # ==========================================
   # DOCKER - Validate Compose and build Keycloak

@@ -1,0 +1,223 @@
+name: NeuroForge M3 CI/CD Pipeline
+
+run-name: ${{ format('NeuroForge {0}', inputs.neuroforge_correlation_uuid) }}
+
+on:
+  workflow_dispatch:
+    inputs:
+      neuroforge_correlation_uuid:
+        description: "NeuroForge BuildAttempt Correlation UUID"
+        required: true
+        type: string
+
+      environment:
+        description: "Target deployment environment"
+        required: false
+        default: "DEVELOPMENT"
+        type: string
+
+permissions:
+  contents: read
+  packages: write
+
+concurrency:
+  group: neuroforge-m3-cicd-${{ inputs.neuroforge_correlation_uuid }}
+  cancel-in-progress: false
+
+jobs:
+
+  # ==========================================
+  # VALIDATE - Correlation and configuration
+  # ==========================================
+  validate:
+    name: Validate BuildAttempt Context
+    runs-on: ubuntu-latest
+
+    outputs:
+      correlation_uuid: ${{ steps.context.outputs.correlation_uuid }}
+      target_environment: ${{ steps.context.outputs.target_environment }}
+
+    steps:
+      - name: Validate workflow inputs
+        id: context
+        shell: bash
+        env:
+          CORRELATION_UUID: ${{ inputs.neuroforge_correlation_uuid }}
+          TARGET_ENVIRONMENT: ${{ inputs.environment }}
+        run: |
+          if [[ ! "$CORRELATION_UUID" =~ ^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$ ]]; then
+            echo "::error::Invalid NeuroForge BuildAttempt correlation UUID"
+            exit 1
+          fi
+
+          case "$TARGET_ENVIRONMENT" in
+            DEVELOPMENT|STAGING|PRODUCTION)
+              ;;
+            *)
+              echo "::error::Unsupported deployment environment"
+              exit 1
+              ;;
+          esac
+
+          echo "correlation_uuid=$CORRELATION_UUID" >> "$GITHUB_OUTPUT"
+          echo "target_environment=$TARGET_ENVIRONMENT" >> "$GITHUB_OUTPUT"
+
+          echo "BuildAttempt correlation validated."
+          echo "Target environment: $TARGET_ENVIRONMENT"
+
+  # ==========================================
+  # BUILD - Java 25 / Spring Boot / Maven
+  # ==========================================
+  build-test-analyze:
+    name: Backend Build, Tests and Analysis
+    runs-on: ubuntu-latest
+    needs: validate
+
+    env:
+      NEUROFORGE_CORRELATION_UUID: ${{ needs.validate.outputs.correlation_uuid }}
+      NEUROFORGE_TARGET_ENVIRONMENT: ${{ needs.validate.outputs.target_environment }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Java 25
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+
+      - name: Build and run backend verification
+        working-directory: backend
+        run: |
+          echo "BuildAttempt: $NEUROFORGE_CORRELATION_UUID"
+          echo "Environment: $NEUROFORGE_TARGET_ENVIRONMENT"
+
+          mvn -B -ntp verify
+
+      - name: Upload backend test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: neuroforge-m3-test-reports
+          path: |
+            backend/target/surefire-reports/
+            backend/target/failsafe-reports/
+          if-no-files-found: ignore
+          retention-days: 14
+
+      - name: SonarQube configuration validation
+        if: ${{ vars.SONAR_HOST_URL != '' }}
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+        run: |
+          if [ -z "$SONAR_TOKEN" ]; then
+            echo "::error::SONAR_TOKEN secret is missing"
+            exit 1
+          fi
+
+          if [ -z "$SONAR_PROJECT_KEY" ]; then
+            echo "::error::SONAR_PROJECT_KEY variable is missing"
+            exit 1
+          fi
+
+      - name: SonarQube analysis
+        if: ${{ vars.SONAR_HOST_URL != '' }}
+        working-directory: backend
+        env:
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+        run: |
+          mvn -B -ntp sonar:sonar \
+            -Dsonar.host.url="$SONAR_HOST_URL" \
+            -Dsonar.token="$SONAR_TOKEN" \
+            -Dsonar.projectKey="$SONAR_PROJECT_KEY"
+
+      - name: Upload backend package
+        uses: actions/upload-artifact@v4
+        with:
+          name: neuroforge-m3-backend-package
+          path: backend/target/*.jar
+          if-no-files-found: error
+          retention-days: 14
+
+  # ==========================================
+  # PUBLISH - OCI container image
+  # ==========================================
+  publish:
+    name: Build and Publish OCI Image
+    runs-on: ubuntu-latest
+    needs:
+      - validate
+      - build-test-analyze
+
+    if: ${{ vars.OCI_IMAGE_REPOSITORY != '' }}
+
+    env:
+      NEUROFORGE_CORRELATION_UUID: ${{ needs.validate.outputs.correlation_uuid }}
+      NEUROFORGE_TARGET_ENVIRONMENT: ${{ needs.validate.outputs.target_environment }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry
+        if: ${{ startsWith(vars.OCI_IMAGE_REPOSITORY, 'ghcr.io/') }}
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push OCI container image
+        uses: docker/build-push-action@v6
+        with:
+          context: ./backend
+          push: true
+          tags: |
+            ${{ vars.OCI_IMAGE_REPOSITORY }}:${{ github.sha }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.title=NeuroForge Nexus
+            org.neuroforge.correlation_uuid=${{ env.NEUROFORGE_CORRELATION_UUID }}
+            org.neuroforge.target_environment=${{ env.NEUROFORGE_TARGET_ENVIRONMENT }}
+
+  # ==========================================
+  # SUMMARY - Execution context
+  # ==========================================
+  summary:
+    name: BuildAttempt Execution Summary
+    runs-on: ubuntu-latest
+    needs:
+      - validate
+      - build-test-analyze
+      - publish
+
+    if: always()
+
+    steps:
+      - name: Publish workflow summary
+        env:
+          CORRELATION_UUID: ${{ needs.validate.outputs.correlation_uuid }}
+          TARGET_ENVIRONMENT: ${{ needs.validate.outputs.target_environment }}
+          BUILD_RESULT: ${{ needs.build-test-analyze.result }}
+          PUBLISH_RESULT: ${{ needs.publish.result }}
+        run: |
+          {
+            echo "## NeuroForge M3 CI/CD Execution"
+            echo ""
+            echo "| Property | Value |"
+            echo "|---|---|"
+            echo "| BuildAttempt UUID | $CORRELATION_UUID |"
+            echo "| Target Environment | $TARGET_ENVIRONMENT |"
+            echo "| Build and Test | $BUILD_RESULT |"
+            echo "| OCI Publish | $PUBLISH_RESULT |"
+          } >> "$GITHUB_STEP_SUMMARY"
