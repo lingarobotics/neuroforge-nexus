@@ -5,7 +5,7 @@ import { AuthStateService } from '../../../core/auth/auth-state.service';
 import { CicdApiService } from '../../../core/services/cicd-api.service';
 import { Milestone2ApiService } from '../../../core/services/milestone2-api.service';
 import { EmployeeSummaryDto, ProjectDto } from '../../../shared/models/auth.model';
-import { GitHubDiscoveredRepositoryDto, GitHubInstallationDto, PipelineDto, RepositoryIntegrationDto } from '../../../shared/models/cicd.model';
+import { GitHubDiscoveredRepositoryDto, GitHubInstallationDto, PipelineDto, ProviderConnectionDto, RepositoryIntegrationDto } from '../../../shared/models/cicd.model';
 import { CicdDashboardComponent } from './cicd-dashboard.component';
 
 describe('CicdDashboardComponent GitHub App installation flow', () => {
@@ -29,6 +29,8 @@ describe('CicdDashboardComponent GitHub App installation flow', () => {
 
     cicdApiSpy = jasmine.createSpyObj<CicdApiService>('CicdApiService', [
       'listConnections',
+      'registerConnection',
+      'createPipeline',
       'listGitHubInstallations',
       'initiateGitHubInstallation',
       'completeGitHubInstallationCallback',
@@ -100,6 +102,76 @@ describe('CicdDashboardComponent GitHub App installation flow', () => {
 
   beforeEach(() => {
     sessionStorage.clear();
+  });
+
+  const jenkinsConnection = (id: number, status: ProviderConnectionDto['status'],
+    health: ProviderConnectionDto['lastHealthStatus']): ProviderConnectionDto => ({
+    id, name: `jenkins-${id}`, providerType: 'JENKINS', baseUrl: 'https://jenkins.example.test',
+    authType: 'BASIC_API_TOKEN', privateHost: true, hostApproved: true,
+    status, lastHealthStatus: health, createdAt: '2026-12-21T00:00:00Z'
+  });
+
+  it('offers active Jenkins connections regardless of health and submits the selected ID', async () => {
+    createWithQueryParams({});
+    cicdApiSpy.listConnections.and.returnValue(of(okResponse([
+      jenkinsConnection(5, 'ACTIVE', 'UNHEALTHY'),
+      jenkinsConnection(7, 'ACTIVE', 'HEALTHY'),
+      jenkinsConnection(8, 'REVOKED', 'UNHEALTHY')
+    ])));
+    component.selectedProjectId = 2;
+    component.activeTab = 'pipelines';
+    component.newPipeline.executionProvider = 'JENKINS';
+    cicdApiSpy.createPipeline.and.returnValue(of(okResponse({} as PipelineDto)));
+    fixture.detectChanges();
+    await fixture.whenStable();
+    fixture.detectChanges();
+
+    const select = fixture.nativeElement.querySelector('[name="pipeConnection"]') as HTMLSelectElement;
+    expect(select).not.toBeNull();
+    expect(select.options.length).toBe(3); // Placeholder and two ACTIVE connections.
+    expect(select.textContent).toContain('UNHEALTHY');
+    expect(select.textContent).not.toContain('jenkins-8');
+
+    select.value = select.options[2].value;
+    select.dispatchEvent(new Event('change'));
+    await fixture.whenStable();
+    fixture.detectChanges();
+    expect(component.newPipeline.providerConnectionId).toBe(7);
+    expect(component.selectedProjectId).toBe(2);
+    component.createPipeline();
+
+    expect(cicdApiSpy.createPipeline).toHaveBeenCalledWith(2,
+      jasmine.objectContaining({ executionProvider: 'JENKINS', providerConnectionId: 7 }));
+  });
+
+  it('requires an active Jenkins ID and clears a stale ID for GitHub Actions', () => {
+    createWithQueryParams({});
+    component.selectedProjectId = 2;
+    component.newPipeline.executionProvider = 'JENKINS';
+    component.newPipeline.providerConnectionId = 8;
+    component.connections = [jenkinsConnection(8, 'REVOKED', 'UNHEALTHY')];
+    component.createPipeline();
+    expect(cicdApiSpy.createPipeline).not.toHaveBeenCalled();
+    expect(component.errorMessage).toContain('Select an active Jenkins');
+
+    cicdApiSpy.createPipeline.and.returnValue(of(okResponse({} as PipelineDto)));
+    component.newPipeline.executionProvider = 'GITHUB_ACTIONS';
+    component.createPipeline();
+    expect(cicdApiSpy.createPipeline).toHaveBeenCalledWith(2,
+      jasmine.objectContaining({ executionProvider: 'GITHUB_ACTIONS', providerConnectionId: null }));
+  });
+
+  it('explains a duplicate connection name without discarding form input', () => {
+    createWithQueryParams({});
+    component.connections = [jenkinsConnection(7, 'ACTIVE', 'HEALTHY')];
+    component.newConn.name = 'jenkins-7';
+    component.newConn.baseUrl = 'https://jenkins.example.test';
+    cicdApiSpy.registerConnection.and.returnValue(throwError(() => ({ status: 409 })));
+    component.registerConnection();
+
+    expect(component.errorMessage).toContain('already exists');
+    expect(component.newConn.name).toBe('jenkins-7');
+    expect(component.newConn.baseUrl).toBe('https://jenkins.example.test');
   });
 
   it('distinguishes accepted dispatch without a run ID from dispatch failure', () => {

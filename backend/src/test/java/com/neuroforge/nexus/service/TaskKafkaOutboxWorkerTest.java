@@ -3,6 +3,7 @@ package com.neuroforge.nexus.service;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.when;
@@ -18,6 +19,7 @@ import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.ObjectProvider;
@@ -91,6 +93,33 @@ class TaskKafkaOutboxWorkerTest {
         assertEquals(KafkaOutboxStatus.FAILED, updated.status);
         assertEquals(1, updated.attempts);
         assertNotNull(updated.lastError);
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void interruptionRestoresFlagAndDoesNotMarkEventPublished() {
+        KafkaOutboxEvent saved = createOutboxEvent("evt-interrupted-1", 2);
+        KafkaTemplate<String, String> kafkaTemplate = mock(KafkaTemplate.class);
+        CompletableFuture<SendResult<String, String>> interrupted = new CompletableFuture<>() {
+            @Override
+            public SendResult<String, String> get(long timeout, TimeUnit unit) throws InterruptedException {
+                throw new InterruptedException("shutdown");
+            }
+        };
+        when(kafkaTemplate.send(anyString(), anyString(), anyString())).thenReturn(interrupted);
+        ObjectProvider<KafkaTemplate<String, String>> provider = mock(ObjectProvider.class);
+        TaskKafkaOutboxWorker worker = new TaskKafkaOutboxWorker(
+                outboxEvents, provider, clock, true, 5, 30, transactionManager);
+        try {
+            worker.publishSingle(saved.id, kafkaTemplate);
+            assertTrue(Thread.currentThread().isInterrupted());
+        } finally {
+            Thread.interrupted();
+        }
+        KafkaOutboxEvent updated = outboxEvents.findById(saved.id).orElseThrow();
+        assertEquals(KafkaOutboxStatus.PENDING, updated.status);
+        assertEquals(1, updated.attempts);
+        assertNull(updated.publishedAt);
     }
 
     private KafkaOutboxEvent createOutboxEvent(String eventId, int maxAttempts) {

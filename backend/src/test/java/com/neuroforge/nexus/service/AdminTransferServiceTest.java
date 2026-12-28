@@ -141,6 +141,20 @@ class AdminTransferServiceTest {
     }
 
     @Test
+    void transferRegistrationRejectsInvitationAtExpiryBoundary() {
+        AdminTransferRequest transfer = new AdminTransferRequest();
+        transfer.recipientEmail = "invited@example.test";
+        transfer.status = "PENDING";
+        transfer.expiresAt = LocalDateTime.now(CLOCK);
+        when(requests.findByTokenHash(any())).thenReturn(Optional.of(transfer));
+
+        org.junit.jupiter.api.Assertions.assertThrows(ResponseStatusException.class,
+                () -> service.registerRecipient(new AdminTransferRegistrationRequest(
+                        "A".repeat(43), "New Administrator", transfer.recipientEmail)));
+        verify(keycloak, never()).createTransferUser(any(), any(), anyLong());
+    }
+
+    @Test
     void completionMovesBothRolesAndAssignsImmutableIdsWithinOneTransfer() {
         UserAccount outgoingAdmin =
                 account(1L, "ADMIN", "current@example.test", AppRole.ADMIN);

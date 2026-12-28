@@ -17,6 +17,7 @@ import com.neuroforge.nexus.cicd.domain.CicdEnums.DispatchStatus;
 import com.neuroforge.nexus.cicd.domain.CicdEnums.EnvironmentName;
 import com.neuroforge.nexus.cicd.domain.CicdEnums.ExecutionProvider;
 import com.neuroforge.nexus.cicd.domain.CicdEnums.GitHubInstallationStatus;
+import com.neuroforge.nexus.cicd.domain.CicdEnums.HealthStatus;
 import com.neuroforge.nexus.cicd.domain.CicdEnums.PipelineApprovalStatus;
 import com.neuroforge.nexus.cicd.domain.CicdEnums.ProviderType;
 import com.neuroforge.nexus.cicd.domain.CicdEnums.QualityGatePolicy;
@@ -64,6 +65,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.http.HttpStatus;
 import org.springframework.test.context.TestPropertySource;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.server.ResponseStatusException;
@@ -120,6 +122,42 @@ class CicdWorkflowIntegrationTest {
 
         addMembership(project, pm);
         addMembership(project, devops);
+    }
+
+    @Test
+    void jenkinsPipelineRequiresAnActiveConnectionIdButNotAHealthyProbe() {
+        ProviderConnection ghConn = connectionService.register(admin, "github-for-jenkins", ProviderType.GITHUB_APP,
+                "https://api.github.com", "GITHUB_APP_JWT", "12345", null, null, true);
+        ghConn = connectionService.approve(admin, ghConn.id, true);
+        var installation = gitHubService.initiateInstallation(devops, ghConn.id).installation();
+        var activeInstallation = gitHubService.approveInstallation(admin,
+                gitHubService.handleCallback(devops, installation.stateToken, 999002L, "install").id);
+        RepositoryIntegration repo = gitHubService.registerRepository(pm, project.id, activeInstallation.id,
+                "repo-jenkins", "neuroforge", "nexus", "https://github.com/neuroforge/nexus", "main",
+                pm.userId, admin.userId, List.of(devops.userId));
+
+        ProviderConnection jenkins = connectionService.register(admin, "jenkins-for-pipeline", ProviderType.JENKINS,
+                "http://127.0.0.1", "BASIC_API_TOKEN", "ci-user", "api-token", null, true);
+        ResponseStatusException missing = assertThrows(ResponseStatusException.class, () ->
+                pipelineService.create(devops, project.id, repo.id, "Jenkins CI", ExecutionProvider.JENKINS,
+                        null, "ci-job", DiscoveryMode.AUTOMATIC, "main", null,
+                        null, null, null, null, null));
+        assertEquals(HttpStatus.BAD_REQUEST, missing.getStatusCode());
+
+        Long jenkinsId = jenkins.id;
+        ResponseStatusException pending = assertThrows(ResponseStatusException.class, () ->
+                pipelineService.create(devops, project.id, repo.id, "Jenkins CI", ExecutionProvider.JENKINS,
+                        jenkinsId, "ci-job", DiscoveryMode.AUTOMATIC, "main", null,
+                        null, null, null, null, null));
+        assertEquals(HttpStatus.CONFLICT, pending.getStatusCode());
+
+        jenkins = connectionService.approve(admin, jenkinsId, true);
+        jenkins.lastHealthStatus = HealthStatus.UNHEALTHY;
+        PipelineConfiguration pipeline = pipelineService.create(devops, project.id, repo.id, "Jenkins CI",
+                ExecutionProvider.JENKINS, jenkinsId, "ci-job", DiscoveryMode.AUTOMATIC, "main",
+                null, null, null, null, null, null);
+        assertEquals(jenkinsId, pipeline.providerConnection.id);
+        assertEquals(project.id, pipeline.project.id);
     }
 
     @Test
