@@ -110,14 +110,16 @@ pipeline {
                         returnStdout: true
                     ).trim()
 
-                    def matcher = scmUrl =~ /^(?:https?:\/\/|git@|ssh:\/\/git@)github\.com[\/:]([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)$/
+                    def repository = scmUrl
+                        .replaceFirst(
+                            /^(?:https?:\/\/|git@|ssh:\/\/git@)github\.com[\/:]/,
+                            ''
+                        )
+                        .replaceFirst(/\.git$/, '')
 
-                    if (!matcher.matches()) {
+                    if (!(repository ==~ /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/)) {
                         error('Unrecognized GitHub repository URL.')
                     }
-
-                    def repository =
-                        matcher[0][1].replaceFirst(/\.git$/, '')
 
                     def reportPath =
                         'backend/target/sonar/report-task.txt'
