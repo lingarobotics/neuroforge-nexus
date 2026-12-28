@@ -1,6 +1,7 @@
-
 pipeline {
-    agent any
+    agent {
+        label 'neuroforge-m2'
+    }
 
     options {
         timestamps()
@@ -24,7 +25,6 @@ pipeline {
     }
 
     stages {
-
         stage('Checkout Repository') {
             steps {
                 checkout scm
@@ -42,6 +42,7 @@ pipeline {
                 sh '''
                     set -eu
 
+                    echo "Validating Java and Maven..."
                     java -version
                     mvn -version
 
@@ -53,6 +54,7 @@ pipeline {
                         exit 1
                     fi
 
+                    echo "Validating Node.js and npm..."
                     NODE_VERSION=$(node --version)
                     NPM_VERSION=$(npm --version)
 
@@ -65,15 +67,16 @@ pipeline {
                     esac
 
                     echo "Java: $JAVA_VERSION"
-                    echo "Node: $NODE_VERSION"
+                    echo "Node.js: $NODE_VERSION"
                     echo "npm: $NPM_VERSION"
+
+                    echo "Build environment validation successful."
                 '''
             }
         }
 
         stage('CI Jobs') {
             parallel {
-
                 stage('Backend Tests') {
                     steps {
                         sh '''
