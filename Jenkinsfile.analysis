@@ -110,15 +110,53 @@ pipeline {
                         returnStdout: true
                     ).trim()
 
-                    def repository = scmUrl
-                        .replaceFirst(
-                            /^(?:https?:\/\/|git@|ssh:\/\/git@)github\.com[\/:]/,
-                            ''
-                        )
-                        .replaceFirst(/\.git$/, '')
+                    def repository = null
 
-                    if (!(repository ==~ /^[A-Za-z0-9-]+\/[A-Za-z0-9_.-]+$/)) {
+                    if (scmUrl.startsWith('https://github.com/')) {
+                        repository = scmUrl.substring(
+                            'https://github.com/'.length()
+                        )
+                    } else if (scmUrl.startsWith('http://github.com/')) {
+                        repository = scmUrl.substring(
+                            'http://github.com/'.length()
+                        )
+                    } else if (scmUrl.startsWith('git@github.com:')) {
+                        repository = scmUrl.substring(
+                            'git@github.com:'.length()
+                        )
+                    } else if (scmUrl.startsWith('ssh://git@github.com/')) {
+                        repository = scmUrl.substring(
+                            'ssh://git@github.com/'.length()
+                        )
+                    } else {
                         error('Unrecognized GitHub repository URL.')
+                    }
+
+                    if (repository.endsWith('.git')) {
+                        repository = repository.substring(
+                            0,
+                            repository.length() - 4
+                        )
+                    }
+
+                    int separator = repository.indexOf('/')
+
+                    if (
+                        separator <= 0 ||
+                        separator != repository.lastIndexOf('/') ||
+                        separator == repository.length() - 1
+                    ) {
+                        error('Invalid GitHub repository path.')
+                    }
+
+                    def owner = repository.substring(0, separator)
+                    def repositoryName = repository.substring(separator + 1)
+
+                    if (
+                        !owner.matches('[A-Za-z0-9-]+') ||
+                        !repositoryName.matches('[A-Za-z0-9._-]+')
+                    ) {
+                        error('Invalid GitHub repository name.')
                     }
 
                     def reportPath =
@@ -131,11 +169,18 @@ pipeline {
                     def taskProperties = [:]
 
                     readFile(reportPath).readLines().each { line ->
-                        def separator = line.indexOf('=')
+                        def propertySeparator = line.indexOf('=')
 
-                        if (separator > 0) {
-                            def key = line.substring(0, separator).trim()
-                            def value = line.substring(separator + 1).trim()
+                        if (propertySeparator > 0) {
+                            def key = line.substring(
+                                0,
+                                propertySeparator
+                            ).trim()
+
+                            def value = line.substring(
+                                propertySeparator + 1
+                            ).trim()
+
                             taskProperties[key] = value
                         }
                     }
@@ -146,7 +191,10 @@ pipeline {
                         }
                     }
 
-                    if (taskProperties.projectKey != env.SONAR_PROJECT_KEY) {
+                    if (
+                        taskProperties.projectKey !=
+                        env.SONAR_PROJECT_KEY
+                    ) {
                         error('SonarQube project key mismatch.')
                     }
 
@@ -198,4 +246,3 @@ pipeline {
         }
     }
 }
-
