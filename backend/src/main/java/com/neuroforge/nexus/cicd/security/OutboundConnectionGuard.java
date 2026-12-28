@@ -7,6 +7,7 @@ import java.net.UnknownHostException;
 import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.Set;
+import javax.net.ssl.SSLContext;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
@@ -129,11 +130,23 @@ public class OutboundConnectionGuard {
      * and redirects disabled to prevent open-redirect SSRF.
      */
     public RestClient buildSecureRestClient(String baseUrl, boolean privateHostApproved) {
+        return buildSecureRestClient(baseUrl, privateHostApproved, null);
+    }
+
+    /**
+     * Builds a hardened RestClient with optional connection-specific SSLContext (e.g. mTLS),
+     * strict timeouts, standard hostname verification, and redirects disabled.
+     */
+    public RestClient buildSecureRestClient(
+            String baseUrl, boolean privateHostApproved, SSLContext sslContext) {
         URI validated = validateDestination(baseUrl, privateHostApproved);
-        HttpClient httpClient = HttpClient.newBuilder()
+        HttpClient.Builder builder = HttpClient.newBuilder()
                 .connectTimeout(Duration.ofMillis(properties.getHttpConnectTimeoutMs()))
-                .followRedirects(HttpClient.Redirect.NEVER)
-                .build();
+                .followRedirects(HttpClient.Redirect.NEVER);
+        if (sslContext != null) {
+            builder.sslContext(sslContext);
+        }
+        HttpClient httpClient = builder.build();
         JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
         requestFactory.setReadTimeout(Duration.ofMillis(properties.getHttpReadTimeoutMs()));
         return RestClient.builder()

@@ -617,15 +617,55 @@ public class BuildExecutionService {
     }
 
     private static Long computeDuration(LocalDateTime start, LocalDateTime end) {
+        return computeDuration(start, end, java.time.ZoneId.systemDefault());
+    }
+
+    static Long computeDuration(LocalDateTime start, LocalDateTime end, java.time.ZoneId zone) {
         if (start == null || end == null) {
             return null;
         }
-        return Math.max(0L, Duration.between(start, end).getSeconds());
+        return Math.max(0L, Duration.between(
+                start.atZone(zone), end.atZone(zone)).getSeconds());
     }
 
     public CicdBuild getBuildEntity(Long buildId) {
         return builds.findById(buildId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Build not found"));
+    }
+
+    @Transactional(readOnly = true)
+    public Map<String, Object> getAttemptLogs(UserAccount actor, Long attemptId) {
+        CicdBuildAttempt attempt = getAttemptEntity(attemptId);
+        access.requireProjectAccess(actor, attempt.build.project.id);
+        if (attempt.executionProvider != ExecutionProvider.JENKINS) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Console log retrieval is only supported for JENKINS attempts");
+        }
+        if (attempt.jenkinsBuildNumber == null) {
+            return Map.of(
+                    "attemptId", attempt.id,
+                    "available", false,
+                    "message", "Jenkins build number is not yet assigned",
+                    "logs", "");
+        }
+        PipelineConfiguration pipeline = attempt.build.pipeline;
+        if (pipeline.providerConnection == null) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Jenkins connection is not configured");
+        }
+        try {
+            String logs = jenkinsClient.getConsoleLog(
+                    pipeline.providerConnection, pipeline.workflowOrJobIdentifier, attempt.jenkinsBuildNumber);
+            return Map.of(
+                    "attemptId", attempt.id,
+                    "buildNumber", attempt.jenkinsBuildNumber,
+                    "available", true,
+                    "logs", logs);
+        } catch (Exception ex) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_GATEWAY,
+                    "Unable to retrieve Jenkins console logs: " + ex.getClass().getSimpleName());
+        }
     }
 
     private CicdBuildAttempt getAttemptEntity(Long attemptId) {

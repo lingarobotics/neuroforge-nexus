@@ -8,6 +8,9 @@ import com.neuroforge.nexus.cicd.api.CicdModels.RegisterConnectionRequest;
 import com.neuroforge.nexus.cicd.api.CicdModels.RegisterRepositoryRequest;
 import com.neuroforge.nexus.cicd.api.CicdModels.RepositoryIntegrationDto;
 import com.neuroforge.nexus.cicd.api.CicdModels.RotateConnectionSecretRequest;
+import com.neuroforge.nexus.cicd.api.CicdModels.TestConnectionRequest;
+import com.neuroforge.nexus.cicd.api.CicdModels.TestConnectionResult;
+import com.neuroforge.nexus.cicd.api.CicdModels.UpdateConnectionRequest;
 import com.neuroforge.nexus.cicd.domain.CicdEnums.ProviderType;
 import com.neuroforge.nexus.cicd.domain.ProviderConnection;
 import com.neuroforge.nexus.cicd.domain.RepositoryIntegration;
@@ -27,6 +30,7 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PatchMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
@@ -80,6 +84,31 @@ public class CicdConnectionController {
                 request.authType(), request.usernameOrAppId(),
                 request.secretCredential(), request.webhookSecret(), request.privateHost());
         return response("Provider connection registered", ProviderConnectionDto.from(conn));
+    }
+
+    @PatchMapping("/connections/{connectionId}")
+    @PreAuthorize("@accessService.hasRole(authentication, 'ADMIN')")
+    public ApiResponse<ProviderConnectionDto> updateConnection(
+            Authentication authentication,
+            @PathVariable Long connectionId,
+            @Valid @RequestBody UpdateConnectionRequest request) {
+        UserAccount actor = activeUser(authentication);
+        ProviderConnection conn = connections.update(
+                actor, connectionId, request.name(), request.baseUrl(),
+                request.authType(), request.usernameOrAppId(), request.privateHost());
+        return response("Provider connection updated", ProviderConnectionDto.from(conn));
+    }
+
+    @PostMapping("/connections/test")
+    @PreAuthorize("@accessService.hasRole(authentication, 'ADMIN')")
+    public ApiResponse<TestConnectionResult> testConnection(
+            Authentication authentication,
+            @Valid @RequestBody TestConnectionRequest request) {
+        UserAccount actor = activeUser(authentication);
+        return response("Connection test completed",
+                connections.testPreSave(
+                        actor, request.providerType(), request.baseUrl(),
+                        request.usernameOrAppId(), request.secretCredential(), request.privateHost()));
     }
 
     @PostMapping("/connections/{connectionId}/approve")

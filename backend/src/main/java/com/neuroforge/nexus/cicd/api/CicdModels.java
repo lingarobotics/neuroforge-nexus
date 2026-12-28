@@ -78,6 +78,32 @@ public final class CicdModels {
         }
     }
 
+    public record UpdateConnectionRequest(
+            @Size(max = 150) String name,
+            @Size(max = 500) String baseUrl,
+            @Size(max = 40) String authType,
+            String usernameOrAppId,
+            Boolean privateHost) {
+    }
+
+    public record TestConnectionRequest(
+            @NotNull ProviderType providerType,
+            @NotBlank @Size(max = 500) String baseUrl,
+            @NotBlank @Size(max = 40) String authType,
+            String usernameOrAppId,
+            String secretCredential,
+            boolean privateHost) {
+        @Override
+        public String toString() {
+            return "TestConnectionRequest[providerType=" + providerType + ", baseUrl=" + baseUrl + ", secret=[REDACTED]]";
+        }
+    }
+
+    public record TestConnectionResult(
+            boolean healthy,
+            String message) {
+    }
+
     public record ProviderConnectionDto(
             Long id,
             String name,

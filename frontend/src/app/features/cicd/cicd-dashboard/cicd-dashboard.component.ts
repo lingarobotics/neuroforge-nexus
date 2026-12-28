@@ -201,6 +201,10 @@ export class CicdDashboardComponent implements OnInit {
     return this.projects.filter((p) => p.status === 'ACTIVE');
   }
 
+  get activeJenkinsConnections(): ProviderConnectionDto[] {
+    return this.connections.filter((c) => c.providerType === 'JENKINS' && c.status === 'ACTIVE');
+  }
+
   get eligibleEmployees(): EmployeeSummaryDto[] {
     return this.employeeDirectory.filter(
       (e) =>
@@ -311,7 +315,12 @@ export class CicdDashboardComponent implements OnInit {
         this.newConn.webhookSecret = '';
         this.loadGlobalConnections();
       },
-      error: (err) => (this.errorMessage = err?.error?.message ?? 'Failed to register connection.')
+      error: (err) => {
+        this.errorMessage = err?.status === 409 && this.connections.some((c) => c.name === this.newConn.name.trim())
+          ? 'A connection with this name already exists. Review its URL and health, or choose a different name.'
+          : err?.error?.message ?? 'Failed to register connection.';
+        if (err?.status === 409) this.loadGlobalConnections();
+      }
     });
   }
 
@@ -677,7 +686,18 @@ export class CicdDashboardComponent implements OnInit {
 
   createPipeline(): void {
     if (!this.selectedProjectId) return;
-    this.cicdApi.createPipeline(this.selectedProjectId, this.newPipeline).subscribe({
+    if (this.newPipeline.executionProvider === 'JENKINS' &&
+        !this.activeJenkinsConnections.some((c) => c.id === this.newPipeline.providerConnectionId)) {
+      this.errorMessage = 'Select an active Jenkins provider connection before saving the pipeline.';
+      return;
+    }
+    this.errorMessage = null;
+    const payload = {
+      ...this.newPipeline,
+      providerConnectionId: this.newPipeline.executionProvider === 'JENKINS'
+        ? this.newPipeline.providerConnectionId : null
+    };
+    this.cicdApi.createPipeline(this.selectedProjectId, payload).subscribe({
       next: () => {
         this.statusMessage = 'Pipeline created (awaiting Administrator approval).';
         this.newPipeline.name = '';

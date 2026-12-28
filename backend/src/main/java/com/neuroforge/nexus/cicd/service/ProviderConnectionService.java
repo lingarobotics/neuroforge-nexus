@@ -118,6 +118,112 @@ public class ProviderConnectionService {
     }
 
     @Transactional
+    public ProviderConnection update(
+            UserAccount actor,
+            Long connectionId,
+            String name,
+            String baseUrl,
+            String authType,
+            String usernameOrAppId,
+            Boolean privateHost) {
+        access.requireAdmin(actor, "update external provider connections");
+        ProviderConnection conn = connections.findById(connectionId)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Provider connection not found"));
+        if (name != null && !name.isBlank() && !name.trim().equals(conn.name)) {
+            connections.findByName(name.trim()).ifPresent(existing -> {
+                if (!existing.id.equals(conn.id)) {
+                    throw new ResponseStatusException(HttpStatus.CONFLICT, "A connection with this name already exists");
+                }
+            });
+            conn.name = name.trim();
+        }
+        if (baseUrl != null && !baseUrl.isBlank()) {
+            boolean allowPrivate = privateHost != null ? privateHost : conn.hostApproved;
+            URI validated = outboundGuard.validateDestination(baseUrl, allowPrivate);
+            conn.baseUrl = validated.toString();
+            boolean isPrivate = (privateHost != null && privateHost)
+                    || outboundGuard.isPrivateOrRestrictedDestination(validated.getHost());
+            if (isPrivate && !conn.hostApproved) {
+                conn.privateHost = true;
+                conn.status = ConnectionStatus.PENDING_APPROVAL;
+            }
+        }
+        if (authType != null && !authType.isBlank()) {
+            conn.authType = authType.trim();
+        }
+        if (usernameOrAppId != null) {
+            conn.usernameOrAppId = usernameOrAppId.isBlank() ? null : usernameOrAppId.trim();
+        }
+        ProviderConnection saved = connections.save(conn);
+        audit.record("CICD_CONNECTION_UPDATED", actor, "PROVIDER_CONNECTION", saved.id.toString(),
+                Map.of("providerType", saved.providerType.name(), "status", saved.status.name()));
+        return saved;
+    }
+
+    public com.neuroforge.nexus.cicd.api.CicdModels.TestConnectionResult testPreSave(
+            UserAccount actor,
+            ProviderType providerType,
+            String baseUrl,
+            String usernameOrAppId,
+            String secretCredential,
+            boolean privateHost) {
+        access.requireAdmin(actor, "test external provider connections");
+        URI validated = outboundGuard.validateDestination(baseUrl, privateHost);
+        boolean isPrivate = outboundGuard.isPrivateOrRestrictedDestination(validated.getHost());
+        if (isPrivate && !privateHost) {
+            return new com.neuroforge.nexus.cicd.api.CicdModels.TestConnectionResult(
+                    false, "Private/internal host requires explicit privateHost approval");
+        }
+        try {
+            if (providerType == ProviderType.GITHUB_APP) {
+                if (usernameOrAppId == null || usernameOrAppId.isBlank()
+                        || secretCredential == null || secretCredential.isBlank()) {
+                    return new com.neuroforge.nexus.cicd.api.CicdModels.TestConnectionResult(
+                            false, "GitHub App ID or private key is required");
+                }
+                String appJwt = gitHubApiClient.createAppJwt(usernameOrAppId.trim(), secretCredential);
+                RestClient client = outboundGuard.buildSecureRestClient(validated.toString(), privateHost);
+                client.get()
+                        .uri("/app")
+                        .header("Authorization", "Bearer " + appJwt)
+                        .header("Accept", "application/vnd.github+json")
+                        .retrieve()
+                        .toBodilessEntity();
+                return new com.neuroforge.nexus.cicd.api.CicdModels.TestConnectionResult(
+                        true, "GitHub App endpoint reachable");
+            }
+            RestClient client = outboundGuard.buildSecureRestClient(validated.toString(), privateHost);
+            String path = switch (providerType) {
+                case JENKINS -> "/api/json?tree=mode";
+                case SONARQUBE -> "/api/system/status";
+                case DOCKER_REGISTRY -> "/v2/";
+                default -> "/";
+            };
+            client.get()
+                    .uri(path)
+                    .headers(h -> {
+                        if (usernameOrAppId != null && !usernameOrAppId.isBlank()
+                                && secretCredential != null && !secretCredential.isBlank()) {
+                            h.setBasicAuth(usernameOrAppId.trim(), secretCredential);
+                        } else if (secretCredential != null && !secretCredential.isBlank()) {
+                            if (providerType == ProviderType.SONARQUBE) {
+                                h.setBasicAuth(secretCredential, "");
+                            } else {
+                                h.setBearerAuth(secretCredential);
+                            }
+                        }
+                    })
+                    .retrieve()
+                    .toBodilessEntity();
+            return new com.neuroforge.nexus.cicd.api.CicdModels.TestConnectionResult(
+                    true, providerType.name() + " endpoint reachable");
+        } catch (Exception ex) {
+            return new com.neuroforge.nexus.cicd.api.CicdModels.TestConnectionResult(
+                    false, "Connectivity check failed: " + ex.getClass().getSimpleName());
+        }
+    }
+
+    @Transactional
     public ProviderConnection approve(UserAccount actor, Long connectionId, boolean approvePrivateHost) {
         access.requireAdmin(actor, "approve provider connections");
         ProviderConnection conn = connections.findById(connectionId)

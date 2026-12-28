@@ -20,6 +20,7 @@ import com.neuroforge.nexus.security.AccessService;
 import jakarta.validation.Valid;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
@@ -189,6 +190,14 @@ public class CicdPipelineAndBuildController {
         UserAccount actor = activeUser(authentication);
         return response("Attempt stages",
                 builds.listStagesForAttempt(actor, attemptId).stream().map(PipelineStageDto::from).toList());
+    }
+
+    @GetMapping("/attempts/{attemptId}/logs")
+    public ApiResponse<Map<String, Object>> getAttemptLogs(
+            Authentication authentication,
+            @PathVariable Long attemptId) {
+        UserAccount actor = activeUser(authentication);
+        return response("Attempt console logs", builds.getAttemptLogs(actor, attemptId));
     }
 
     @PostMapping("/attempts/{attemptId}/cancel")

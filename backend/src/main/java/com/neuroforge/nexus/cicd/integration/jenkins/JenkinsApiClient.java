@@ -162,6 +162,23 @@ public class JenkinsApiClient {
                 .toBodilessEntity();
     }
 
+    public String getConsoleLog(ProviderConnection conn, String jobPath, int buildNumber) {
+        String encodedPath = toJenkinsJobUriPath(jobPath);
+        String body = authorizedClient(conn).get()
+                .uri(encodedPath + "/{buildNumber}/consoleText", buildNumber)
+                .headers(h -> applyAuth(h, conn))
+                .retrieve()
+                .body(String.class);
+        if (body == null) {
+            return "";
+        }
+        int maxChars = 200_000;
+        if (body.length() > maxChars) {
+            return body.substring(body.length() - maxChars);
+        }
+        return body;
+    }
+
     private RestClient authorizedClient(ProviderConnection conn) {
         return outboundGuard.buildSecureRestClient(conn.baseUrl, conn.hostApproved);
     }
@@ -174,7 +191,15 @@ public class JenkinsApiClient {
     }
 
     static String toJenkinsJobUriPath(String jobPath) {
-        String[] segments = jobPath.replaceAll("^/+|/+$", "").split("/");
+        int start = 0;
+        int end = jobPath.length();
+        while (start < end && jobPath.charAt(start) == '/') {
+            start++;
+        }
+        while (end > start && jobPath.charAt(end - 1) == '/') {
+            end--;
+        }
+        String[] segments = jobPath.substring(start, end).split("/");
         StringBuilder sb = new StringBuilder();
         for (String segment : segments) {
             if (!segment.isBlank()) {

@@ -452,6 +452,23 @@
                 <option value="JENKINS">JENKINS</option>
               </select>
             </div>
+            @if (newPipeline.executionProvider === 'JENKINS') {
+              <div class="form-group">
+                <label class="form-label" for="pipeConnection">Jenkins Provider Connection</label>
+                <select id="pipeConnection" class="form-control" [(ngModel)]="newPipeline.providerConnectionId"
+                        name="pipeConnection" required>
+                  <option [ngValue]="null" disabled>Select an active Jenkins connection</option>
+                  @for (connection of activeJenkinsConnections; track connection.id) {
+                    <option [ngValue]="connection.id">
+                      {{ connection.name }} — {{ connection.baseUrl }} ({{ connection.lastHealthStatus }})
+                    </option>
+                  }
+                </select>
+                @if (activeJenkinsConnections.length === 0) {
+                  <p class="muted">Register and approve a Jenkins connection in the Connections tab first.</p>
+                }
+              </div>
+            }
             <div class="form-group">
               <label class="form-label">Workflow File / Jenkins Job Path</label>
               <input class="form-control" [(ngModel)]="newPipeline.workflowOrJobIdentifier" name="pipeWf" required />

@@ -31,9 +31,16 @@ public class SonarQubeAnalysis {
     @JoinColumn(name = "association_id", nullable = false)
     public SonarQubeProjectAssociation association;
 
-    @ManyToOne(optional = false)
-    @JoinColumn(name = "build_attempt_id", nullable = false)
+    @ManyToOne
+    @JoinColumn(name = "build_attempt_id")
     public CicdBuildAttempt buildAttempt;
+
+    @ManyToOne
+    @JoinColumn(name = "code_analysis_run_id")
+    public CodeAnalysisRun codeAnalysisRun;
+
+    @Column(name = "trigger_source", nullable = false, length = 30)
+    public String triggerSource = "CICD_BUILD";
 
     @Column(name = "ce_task_id", length = 128)
     public String ceTaskId;
