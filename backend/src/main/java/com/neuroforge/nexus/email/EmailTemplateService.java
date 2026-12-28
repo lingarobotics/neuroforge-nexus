@@ -1,5 +1,7 @@
 package com.neuroforge.nexus.email;
 
+import com.neuroforge.nexus.util.TrailingSlash;
+
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.web.util.HtmlUtils;
@@ -9,7 +11,7 @@ public class EmailTemplateService {
     private final String frontendUrl;
 
     public EmailTemplateService(@Value("${app.frontend-url:http://localhost:4200}") String frontendUrl) {
-        this.frontendUrl = frontendUrl.replaceAll("/+$", "");
+        this.frontendUrl = TrailingSlash.remove(frontendUrl);
     }
 
     public EmailContent buildNoticePeriodEmail(String employeeName) {
