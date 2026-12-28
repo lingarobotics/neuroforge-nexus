@@ -1,42 +1,60 @@
+
 pipeline {
-    agent any
+    agent {
+        label 'neuroforge-m2'
+    }
+
+    options {
+        skipDefaultCheckout(true)
+    }
 
     parameters {
-        string(name: 'NEUROFORGE_CORRELATION_UUID', defaultValue: '', description: 'NeuroForge BuildAttempt Correlation UUID')
-        choice(name: 'TARGET_ENV', choices: ['DEVELOPMENT', 'TESTING', 'STAGING', 'PRODUCTION'], description: 'Target Environment')
+        string(
+            name: 'NEUROFORGE_CORRELATION_UUID',
+            defaultValue: '',
+            description: 'NeuroForge BuildAttempt Correlation UUID'
+        )
+
+        string(
+            name: 'TARGET_ENV',
+            defaultValue: 'DEVELOPMENT',
+            description: 'Target deployment environment'
+        )
     }
 
     stages {
-        stage('Build & Test') {
+        stage('Checkout Repository') {
             steps {
-                dir('backend') {
-                    sh 'mvn -B test'
-                }
+                checkout scm
             }
         }
 
-        stage('SonarQube Analysis') {
-            when {
-                expression { env.SONAR_HOST_URL?.trim() }
-            }
-            steps {
-                dir('backend') {
-                    withCredentials([string(credentialsId: 'sonarqube-token', variable: 'SONAR_TOKEN')]) {
-                        sh 'mvn -B sonar:sonar -Dsonar.host.url=${SONAR_HOST_URL}'
+        stage('Build & Test') {
+            parallel {
+                stage('Backend Tests') {
+                    steps {
+                        echo 'Running backend tests with Java 25 and Maven'
+
+                        sh 'java -version'
+                        sh 'mvn -version'
+
+                        sh 'mvn -B -ntp -f backend/pom.xml test'
                     }
                 }
-            }
-        }
 
-        stage('Build & Push OCI Image') {
-            when {
-                expression { env.OCI_IMAGE_REPO?.trim() }
-            }
-            steps {
-                sh """
-                    docker build --label org.neuroforge.correlation_uuid=${params.NEUROFORGE_CORRELATION_UUID} -t ${env.OCI_IMAGE_REPO}:${env.BUILD_NUMBER} ./backend
-                    docker push ${env.OCI_IMAGE_REPO}:${env.BUILD_NUMBER}
-                """
+                stage('Frontend Build') {
+                    steps {
+                        echo 'Building frontend with Node.js 22 and npm'
+
+                        dir('frontend') {
+                            sh 'node --version'
+                            sh 'npm --version'
+
+                            sh 'npm ci'
+                            sh 'npm run build'
+                        }
+                    }
+                }
             }
         }
     }
