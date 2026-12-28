@@ -27,5 +27,7 @@ export const routes: Routes = [
   { path: 'sprints/:sprintId/dashboard', loadComponent: () => import('./features/sprints/sprint-dashboard/sprint-dashboard.component').then(m => m.SprintDashboardComponent), canActivate: [authGuard], canMatch: [roleGuard(['ADMIN', 'PROJECT_MANAGER', 'DEVELOPER', 'TESTER', 'DEVOPS_ENGINEER'] as AppRole[])] },
   { path: 'my-tasks', loadComponent: () => import('./features/sprints/my-tasks/my-tasks.component').then(m => m.MyTasksComponent), canActivate: [authGuard], canMatch: [roleGuard(['ADMIN', 'PROJECT_MANAGER', 'DEVELOPER', 'TESTER', 'DEVOPS_ENGINEER'] as AppRole[])] },
   { path: 'cicd', loadComponent: () => import('./features/cicd/cicd-dashboard/cicd-dashboard.component').then(m => m.CicdDashboardComponent), canActivate: [authGuard, roleGuard(['ADMIN', 'PROJECT_MANAGER', 'DEVELOPER', 'TESTER', 'DEVOPS_ENGINEER'] as AppRole[])] },
+  { path: 'code-analysis', loadComponent: () => import('./features/code-analysis/code-analysis.component').then(m => m.CodeAnalysisComponent), canActivate: [authGuard, roleGuard(['ADMIN', 'PROJECT_MANAGER', 'DEVELOPER', 'TESTER', 'DEVOPS_ENGINEER'] as AppRole[])] },
+  { path: 'containers', loadComponent: () => import('./features/containers/container-management.component').then(m => m.ContainerManagementComponent), canActivate: [authGuard, roleGuard(['ADMIN', 'PROJECT_MANAGER', 'DEVELOPER', 'TESTER', 'DEVOPS_ENGINEER'] as AppRole[])] },
   { path: '**', redirectTo: '/dashboard' }
 ];
