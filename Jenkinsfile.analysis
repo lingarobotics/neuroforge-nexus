@@ -26,6 +26,7 @@ pipeline {
     }
 
     environment {
+        SONAR_HOST_URL = 'http://nexus-sonarqube:9000'
         SONAR_PROJECT_KEY = 'neuroforge-nexus'
     }
 
@@ -148,15 +149,15 @@ pipeline {
                     }
 
                     def evidence = [
-                        provider   : 'JENKINS',
-                        correlation: env.NEUROFORGE_CORRELATION_UUID,
-                        repository : repository,
-                        revision   : env.REVISION,
-                        execution  : env.BUILD_NUMBER,
-                        attempt    : '1',
-                        task       : taskProperties.ceTaskId,
-                        server     : taskProperties.serverUrl,
-                        key        : taskProperties.projectKey
+                        provider    : 'JENKINS',
+                        correlation : env.NEUROFORGE_CORRELATION_UUID,
+                        repository  : repository,
+                        revision    : env.REVISION,
+                        execution   : env.BUILD_NUMBER,
+                        attempt     : '1',
+                        task        : taskProperties.ceTaskId,
+                        server      : taskProperties.serverUrl,
+                        key         : taskProperties.projectKey
                     ]
 
                     def evidenceJson =
@@ -195,3 +196,4 @@ pipeline {
         }
     }
 }
+
