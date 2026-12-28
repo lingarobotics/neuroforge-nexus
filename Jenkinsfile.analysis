@@ -1,0 +1,197 @@
+
+pipeline {
+    agent {
+        label 'neuroforge-m2'
+    }
+
+    options {
+        timestamps()
+        skipDefaultCheckout(true)
+        disableConcurrentBuilds()
+        timeout(time: 45, unit: 'MINUTES')
+    }
+
+    parameters {
+        string(
+            name: 'NEUROFORGE_CORRELATION_UUID',
+            defaultValue: '',
+            description: 'NeuroForge BuildAttempt correlation UUID'
+        )
+
+        string(
+            name: 'REVISION',
+            defaultValue: '',
+            description: 'Exact 40-character Git commit SHA approved for analysis'
+        )
+    }
+
+    environment {
+        SONAR_PROJECT_KEY = 'neuroforge-nexus'
+    }
+
+    stages {
+
+        stage('Validate and checkout approved revision') {
+            steps {
+                checkout scm
+
+                sh '''
+                    set -eu
+
+                    printf '%s' "$NEUROFORGE_CORRELATION_UUID" |
+                      grep -Eq '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
+
+                    printf '%s' "$REVISION" |
+                      grep -Eq '^[a-f0-9]{40}$'
+
+                    git fetch --no-tags origin \
+                      +refs/heads/main:refs/remotes/origin/main
+
+                    git cat-file -e "$REVISION^{commit}"
+
+                    git merge-base --is-ancestor \
+                      "$REVISION" refs/remotes/origin/main
+
+                    git checkout --detach "$REVISION"
+
+                    test "$(git rev-parse HEAD)" = "$REVISION"
+
+                    echo "Approved main revision validated."
+                '''
+            }
+        }
+
+        stage('Run backend tests and coverage') {
+            steps {
+                sh '''
+                    set -eu
+
+                    mvn -B -ntp \
+                      -f backend/pom.xml \
+                      clean test \
+                      org.jacoco:jacoco-maven-plugin:0.8.16:report
+                '''
+            }
+        }
+
+        stage('Submit SonarQube analysis') {
+            steps {
+                dir('backend') {
+                    withCredentials([
+                        string(
+                            credentialsId: 'sonarqube-token',
+                            variable: 'SONAR_TOKEN'
+                        )
+                    ]) {
+                        sh '''
+                            set -eu
+                            set +x
+
+                            test -n "$SONAR_HOST_URL"
+                            test -n "$SONAR_PROJECT_KEY"
+                            test -n "$SONAR_TOKEN"
+
+                            mvn -B -ntp \
+                              org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar \
+                              -Dsonar.host.url="$SONAR_HOST_URL" \
+                              -Dsonar.projectKey="$SONAR_PROJECT_KEY"
+                        '''
+                    }
+                }
+            }
+        }
+
+        stage('Generate execution evidence') {
+            steps {
+                script {
+                    def scmUrl = sh(
+                        script: 'git remote get-url origin',
+                        returnStdout: true
+                    ).trim()
+
+                    def matcher = scmUrl =~ /^(?:https?:\/\/|git@|ssh:\/\/git@)github\.com[\/:]([A-Za-z0-9-]+\/[A-Za-z0-9_.-]+)$/
+
+                    if (!matcher.matches()) {
+                        error('Unrecognized GitHub repository URL.')
+                    }
+
+                    def repository =
+                        matcher[0][1].replaceFirst(/\.git$/, '')
+
+                    def reportPath =
+                        'backend/target/sonar/report-task.txt'
+
+                    if (!fileExists(reportPath)) {
+                        error('SonarQube scanner report-task.txt not found.')
+                    }
+
+                    def taskProperties = [:]
+
+                    readFile(reportPath).readLines().each { line ->
+                        def separator = line.indexOf('=')
+
+                        if (separator > 0) {
+                            def key = line.substring(0, separator).trim()
+                            def value = line.substring(separator + 1).trim()
+                            taskProperties[key] = value
+                        }
+                    }
+
+                    ['ceTaskId', 'serverUrl', 'projectKey'].each { key ->
+                        if (!taskProperties[key]) {
+                            error("Missing SonarQube property: ${key}")
+                        }
+                    }
+
+                    if (taskProperties.projectKey != env.SONAR_PROJECT_KEY) {
+                        error('SonarQube project key mismatch.')
+                    }
+
+                    def evidence = [
+                        provider   : 'JENKINS',
+                        correlation: env.NEUROFORGE_CORRELATION_UUID,
+                        repository : repository,
+                        revision   : env.REVISION,
+                        execution  : env.BUILD_NUMBER,
+                        attempt    : '1',
+                        task       : taskProperties.ceTaskId,
+                        server     : taskProperties.serverUrl,
+                        key        : taskProperties.projectKey
+                    ]
+
+                    def evidenceJson =
+                        groovy.json.JsonOutput.toJson(evidence)
+
+                    if (evidenceJson.getBytes('UTF-8').length > 8192) {
+                        error('Execution evidence exceeds 8192 bytes.')
+                    }
+
+                    writeFile(
+                        file: 'backend/sonar.json',
+                        text: evidenceJson
+                    )
+                }
+
+                archiveArtifacts(
+                    artifacts: 'backend/sonar.json',
+                    allowEmptyArchive: false,
+                    fingerprint: true
+                )
+            }
+        }
+    }
+
+    post {
+        success {
+            echo 'Standalone SonarQube analysis completed successfully.'
+        }
+
+        failure {
+            echo 'Standalone SonarQube analysis failed.'
+        }
+
+        always {
+            echo "Analysis execution: ${env.BUILD_NUMBER}"
+        }
+    }
+}
