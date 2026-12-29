@@ -3,6 +3,7 @@ package com.neuroforge.nexus.cicd.api;
 import com.neuroforge.nexus.api.ApiModels.ApiResponse;
 import com.neuroforge.nexus.cicd.domain.CodeAnalysisRun;
 import com.neuroforge.nexus.cicd.integration.sonarqube.CodeAnalysisService;
+import com.neuroforge.nexus.cicd.integration.sonarqube.SonarReportService;
 import com.neuroforge.nexus.domain.UserAccount;
 import com.neuroforge.nexus.security.AccessService;
 import jakarta.validation.Valid;
@@ -23,10 +24,21 @@ import org.springframework.web.server.ResponseStatusException;
 public class CodeAnalysisController {
     private final CodeAnalysisService codeAnalysis;
     private final AccessService access;
+    private final SonarReportService reports;
 
-    public CodeAnalysisController(CodeAnalysisService codeAnalysis, AccessService access) {
+    public CodeAnalysisController(CodeAnalysisService codeAnalysis, AccessService access, SonarReportService reports) {
         this.codeAnalysis = codeAnalysis;
         this.access = access;
+        this.reports = reports;
+    }
+
+    @GetMapping("/projects/{projectId}/runs/{runId}/report/{section}")
+    public ApiResponse<SonarReportService.Report> report(Authentication authentication,
+            @PathVariable Long projectId, @PathVariable Long runId, @PathVariable SonarReportService.Section section,
+            @RequestParam(defaultValue = "1") int page, @RequestParam(required = false) String file,
+            @RequestParam(defaultValue = "1") int linePage) {
+        return response("SonarQube report", reports.read(activeUser(authentication), projectId, runId,
+                section, page, file, linePage));
     }
 
     @GetMapping("/projects/{projectId}/runs")
@@ -53,8 +65,8 @@ public class CodeAnalysisController {
                 request.repositoryIntegrationId(),
                 request.branch(),
                 request.commitSha(),
-                request.analysisConfig());
-        return response("Code analysis run initiated", CodeAnalysisRunDto.from(run));
+                request.analysisConfig(), request.pipelineId());
+        return response("Analysis request queued", CodeAnalysisRunDto.from(run));
     }
 
     @GetMapping("/projects/{projectId}/associations/{associationId}/measures")
@@ -82,7 +94,7 @@ public class CodeAnalysisController {
             @NotNull Long repositoryIntegrationId,
             @NotBlank String branch,
             String commitSha,
-            Map<String, Object> analysisConfig) {
+            Map<String, Object> analysisConfig, @NotNull Long pipelineId) {
     }
 
     public record CodeAnalysisRunDto(
@@ -94,7 +106,7 @@ public class CodeAnalysisController {
             String branch,
             String commitSha,
             String status,
-            String runnerJobId,
+            String runnerJobId, Long executionAttemptId,
             String ceTaskId,
             String analysisId,
             String failureCategory,
@@ -111,7 +123,7 @@ public class CodeAnalysisController {
                     r.branch,
                     r.commitSha,
                     r.status.name(),
-                    r.runnerJobId,
+                    r.runnerJobId, r.executionAttemptId,
                     r.ceTaskId,
                     r.analysisId,
                     r.failureCategory,

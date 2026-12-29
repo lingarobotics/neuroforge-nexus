@@ -32,7 +32,7 @@ Success responses from the first three controllers carry `success`, `message`, `
 | `GET /connections` | Query `providerType?` | 200 `List<ProviderConnectionDto>` | JWT | Yes |
 | `POST /connections` | `RegisterConnectionRequest` | 201 `ProviderConnectionDto` | A | Yes |
 | `POST /connections/{connectionId}/approve` | Query `approvePrivateHost=false` | 200 `ProviderConnectionDto` | A | Yes |
-| `POST /connections/{connectionId}/rotate-secret` | `RotateConnectionSecretRequest` | 200 `ProviderConnectionDto` | A | — |
+| `POST /connections/{connectionId}/rotate-secret` | `RotateConnectionSecretRequest` | 200 `ProviderConnectionDto` | A | Yes |
 | `POST /connections/{connectionId}/revoke` | — | 200 `ProviderConnectionDto` | A | Yes |
 | `POST /connections/{connectionId}/health-check` | — | 200 `ProviderConnectionDto` | U | Yes |
 | `GET /github/installations` | — | 200 `List<GitHubInstallationDto>` | JWT | Yes |
@@ -195,17 +195,47 @@ The execution service injects `NEUROFORGE_CORRELATION_UUID` into the parameter m
 
 ### SonarQube Server
 
-[SonarQubeApiClient](../../../backend/src/main/java/com/neuroforge/nexus/cicd/integration/sonarqube/SonarQubeApiClient.java) sends a token as the Basic username with an empty password. Project search requests 100 results. `SonarQubeService.associateProject` stores supplied project metadata against a same-project repository. Recording checks that the attempt belongs to that project. It does not establish that the scanner actually ran for this commit or configured association.
+[SonarQubeApiClient](../../../backend/src/main/java/com/neuroforge/nexus/cicd/integration/sonarqube/SonarQubeApiClient.java) uses the active connection's decrypted User Token as the Basic username with an empty password. Only a credential probe uses a supplied candidate. Follow the [rotation procedure](M3_SECURITY_AND_SETUP.md#rotate-and-verify-connection-8) to replace it. Scanner execution retains the separate CI credential.
 
-| Evidence | Stored interpretation |
+For connection `8`, credential replacement and health require `valid=true` from `/api/authentication/validate`, login `neuroforge-integration` from `/api/users/current` and a matching project (`qualifier=TRK`) from `/api/components/show` for every active key, including `neuroforge-nexus`. The pre-registration authentication check alone cannot certify this access.
+
+| SonarQube Server 26.12 endpoint | Permission and purpose |
 |---|---|
-| No CE task ID | `NOT_STARTED` with unknown gate. Refresh has no task to poll. |
-| Task ID present | Record starts pending and the service immediately requests `/api/ce/task`. Manual refresh or an authenticated SonarQube webhook can poll again. |
-| CE pending or running / success | `PENDING` / `COMPLETED`. Completed work requests `/api/qualitygates/project_status` by analysis ID, falling back to the project key. |
-| CE failed / canceled / unknown | `FAILED` with gate `ERROR` / `ERRORED` with gate `UNKNOWN` / lifecycle `UNKNOWN`. A polling exception can be recorded as `errorMessage` without a failed HTTP response. |
-| Gate OK / ERROR or WARN / other | `PASSED` / `FAILED` / `UNKNOWN`. This result is separate from build status. |
+| `/api/components/show?component=...` | Project Browse for project identity. |
+| `/api/measures/component?component=...` | Project Browse or Execute Analysis for current measures. These describe the project and may reflect another run. |
+| `/api/ce/task?id=...` | Execute Analysis at project scope suffices for its tasks. Global Execute Analysis or applicable administration also qualifies. Browse alone is insufficient. |
+| `/api/qualitygates/project_status?analysisId=...` | Project Browse or Execute Analysis suffices for an exact gate. |
+| `/api/projects/search` | Administer System for administrative discovery. Use a known project key for the ordinary integration. |
+| `/api/permissions/groups` and `/api/ce/activity` | System administration or project administration for an appropriately scoped project query. Neither endpoint participates in credential validation or health. |
 
-Measures come from `/api/measures/component` by project key, including bugs, vulnerabilities, code smells, coverage, duplication and maintainability rating. Project measures and fallback gate queries can reflect a different run. The build scheduler does not poll the analysis table.
+Keep administrative operations restricted. No SonarQube administrator grant is necessary for routine reads. Upstream 401 and 403 responses become HTTP 502 with a SonarQube authentication or authorization message. Nexus authorization still applies separately. Health records failures in the connection DTO. Upstream response bodies are excluded from these messages.
+
+[SonarQubeService](../../../backend/src/main/java/com/neuroforge/nexus/cicd/integration/sonarqube/SonarQubeService.java) checks the evidence server, task ID and project key when polling. Pending and in-progress tasks stay pending. A successful task must supply a nonempty analysis ID consistent with any recorded ID. That ID selects the quality gate. `OK` maps to passed, `ERROR` to failed and other gate values to unknown. A failed or canceled task records failure. A project-wide gate cannot prove the result for a specific analysis.
+
+### Completed analysis reports
+
+Open **Code Analysis → Independent runs → View report** on a completed run. The run header identifies the branch, commit, attempt, CE task, analysis ID and completion time. The existing **Current project measures** action still reads the current component summary.
+
+`GET /api/v1/code-analysis/projects/{projectId}/runs/{runId}/report/{section}` requires project access. Nexus checks the completed run, authenticated analysis, repository, active association, server and identifiers before using the approved SonarQube connection. The browser supplies neither an analysis ID nor provider credentials. Report data is retrieved on demand without changing stored results.
+
+| Section | SonarQube request | Scope |
+|---|---|---|
+| `GATE` | `/api/qualitygates/project_status?analysisId=…` | Exact analysis verdict, conditions, values, comparators and thresholds |
+| `ISSUES` | `/api/issues/search?components=…&resolved=false` | Current unresolved project findings, severity, type, rule, message and available locations |
+| `FILES` | `/api/measures/component_tree?component=…&qualifiers=FIL&metricKeys=…` | Current per-file coverage, uncovered and coverable line counts, duplication density, lines and blocks |
+| `LINES` | `/api/sources/lines?key=…&from=…&to=…` | Current zero-hit and duplicated line numbers for a file verified against the selected project page. Requires source access. Nexus omits code and SCM metadata. |
+| `HOTSPOTS` | `/api/hotspots/search?project=…` | Current security category, probability, review status and available resolution |
+| `HISTORY` | `/api/measures/search_history?component=…&metrics=…` | Retained project trends aligned by SonarQube timestamp. Missing values remain absent. |
+
+The response data contains `rows`, `total`, `more` and optional `gateStatus`. Project sections accept a one-based `page` with 25 items per page. For `LINES`, send the original file page, URL-encoded file key in `file`, and a one-based `linePage` for 200 source lines at a time. Line windows have no total count. Provider permissions and retention can limit individual sections. Project views may change after a run, even when its exact gate is still available. No historical issue or source snapshot is inferred from the current project.
+
+For an unexpected 0% coverage result, inspect the matching Jenkins log for JaCoCo execution data, XML generation and the scanner import. Zero recorded hits alone cannot distinguish a missing report from untested code.
+
+### Standalone Jenkins analysis
+
+After `NeuroForge-Code-Analysis` succeeds, Nexus verifies the queue and build numbers and reads `artifact/backend/sonar.json` from that build. The job must archive the file before reporting success. A missing archive (404), access denial (401/403) or redirect fails the run with `JENKINS_ARTIFACT_HTTP_<status>`. Rate limits and server errors remain retryable until the evidence deadline. The first poll after expiry records the timeout before attempting retrieval.
+
+When Docker and the backend use different addresses for the same SonarQube instance, configure `cicd.sonar-accounts.<connection-id>.jenkins-scanner-url` only after verifying the mapping. For connection 8, the agent uses `http://nexus-sonarqube:9000` and Windows uses `http://localhost:9000`. This alternate identity applies only to the standalone Jenkins job with the configured connection, base URL and project key. All CE and quality gate requests use the approved provider connection.
 
 ### Registry and artifact evidence
 
