@@ -71,7 +71,11 @@ class CicdSecurityAndGuardTest {
     void containerDigestValidationRejectsMutableTags() {
         assertThrows(ResponseStatusException.class, () -> ContainerArtifactService.validateImmutableDigest("latest"));
         assertThrows(ResponseStatusException.class, () -> ContainerArtifactService.validateImmutableDigest("v1.0.0"));
-        assertEquals("sha256:abcdef1234567890",
-                ContainerArtifactService.validateImmutableDigest("sha256:abcdef1234567890"));
+        String valid = "sha256:" + "a".repeat(64);
+        assertEquals(valid, ContainerArtifactService.validateImmutableDigest(valid));
+        for (var invalid : java.util.List.of("sha256:abcdef1234567890", valid + "0", valid + " ",
+                valid.toUpperCase(), "sha256:" + "g".repeat(64))) {
+            assertThrows(ResponseStatusException.class, () -> ContainerArtifactService.validateImmutableDigest(invalid));
+        }
     }
 }

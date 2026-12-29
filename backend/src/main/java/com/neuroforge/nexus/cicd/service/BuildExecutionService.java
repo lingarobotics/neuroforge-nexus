@@ -119,7 +119,28 @@ public class BuildExecutionService {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Repository integration is not ACTIVE");
         }
 
-        Map<String, Object> mergedParams = mergeAndValidateParameters(pipeline, inputParameters);
+        return prepare(actor, pipeline, branchOverride, inputParameters, false);
+    }
+
+    @Transactional
+    public BuildAttemptDto prepareAnalysis(UserAccount actor, PipelineConfiguration pipeline) {
+        access.requireBuildOperationAuthority(actor, pipeline.project.id);
+        return prepare(actor, pipeline, pipeline.branch, Map.of(), true);
+    }
+
+    public static boolean analysisOnly(PipelineConfiguration p) {
+        return p.executionProvider == ExecutionProvider.GITHUB_ACTIONS
+                ? "neuroforge-code-analysis.yml".equals(GitHubApiClient.workflowIdentifier(p.workflowOrJobIdentifier))
+                : JenkinsApiClient.ANALYSIS_JOB.equals(p.workflowOrJobIdentifier);
+    }
+
+    private BuildAttemptDto prepare(UserAccount actor, PipelineConfiguration pipeline, String branchOverride,
+            Map<String, Object> inputParameters, boolean standalone) {
+        if (analysisOnly(pipeline) != standalone || pipeline.approvalStatus != PipelineApprovalStatus.APPROVED
+                || !pipeline.enabled || pipeline.repositoryIntegration.status != RepositoryStatus.ACTIVE) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Choose an enabled, approved pipeline for this operation");
+        }
+        Map<String, Object> mergedParams = standalone ? Map.of() : mergeAndValidateParameters(pipeline, inputParameters);
         String targetBranch = (branchOverride != null && !branchOverride.isBlank())
                 ? branchOverride.trim()
                 : pipeline.branch;
@@ -138,7 +159,7 @@ public class BuildExecutionService {
         build.latestAttemptId = attempt.id;
         builds.save(build);
 
-        dispatchAttempt(attempt, pipeline, targetBranch, mergedParams);
+        if (!standalone) dispatchAttempt(attempt, pipeline, targetBranch, mergedParams);
         audit.record("BUILD_TRIGGERED", actor, "BUILD_ATTEMPT", attempt.id.toString(),
                 Map.of("buildId", build.id, "correlationUuid", attempt.correlationUuid,
                         "provider", pipeline.executionProvider.name(), "dispatchStatus", attempt.dispatchStatus.name()));
@@ -151,6 +172,7 @@ public class BuildExecutionService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Build not found"));
         access.requireBuildOperationAuthority(actor, build.project.id);
         PipelineConfiguration pipeline = build.pipeline;
+        if (analysisOnly(pipeline)) throw new ResponseStatusException(HttpStatus.CONFLICT, "Start a new standalone analysis");
         if (pipeline.approvalStatus != PipelineApprovalStatus.APPROVED || !pipeline.enabled) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Pipeline must remain APPROVED and enabled to rerun");
         }
@@ -158,6 +180,9 @@ public class BuildExecutionService {
         List<CicdBuildAttempt> prior = attempts.findAllByBuildIdOrderByAttemptNumberDesc(build.id);
         if (!prior.isEmpty()) {
             CicdBuildAttempt latest = prior.getFirst();
+            if (latest.evidenceContext != null && "STANDALONE".equals(latest.evidenceContext.get("origin"))) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Start a new standalone analysis");
+            }
             if (!isTerminal(latest.status)
                     || latest.dispatchStatus == DispatchStatus.PENDING_DISPATCH
                     || latest.dispatchStatus == DispatchStatus.DISPATCH_UNCERTAIN) {
@@ -315,8 +340,45 @@ public class BuildExecutionService {
         attempt.dispatchStatus = DispatchStatus.PENDING_DISPATCH;
         attempt.status = BuildStatus.QUEUED;
         attempt.inputParameters = params;
+        if (pipeline.sonarqubeAssociation != null || pipeline.imageRepository != null) {
+            if (!build.branch.equals(pipeline.branch)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Evidence requires the approved branch");
+            }
+            var repo = pipeline.repositoryIntegration;
+            if (repo.githubInstallation == null) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "A linked GitHub repository is required for revision verification");
+            }
+            String token = gitHubService.getInstallationToken(repo.githubInstallation);
+            String sha = gitHubClient.branchRevision(repo.githubInstallation.connection.baseUrl, token,
+                    repo.ownerName, repo.repoName, build.branch);
+            if (build.commitSha != null && !build.commitSha.equals(sha)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Branch changed. Start a new build");
+            }
+            build.commitSha = sha;
+            try {
+                attempt.evidenceContext = ExecutionEvidence.context(pipeline, sha);
+            } catch (IllegalArgumentException ex) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Check the approved provider and repository associations");
+            }
+            attempt.sonarEvidenceClosed = pipeline.sonarqubeAssociation == null;
+            attempt.ociEvidenceClosed = pipeline.imageRepository == null;
+            attempt.evidenceUntil = LocalDateTime.now().plusHours(2);
+        }
         attempt.triggeredBy = actor;
         return attempts.saveAndFlush(attempt);
+    }
+
+    @Transactional
+    public void dispatchAnalysis(Long id) {
+        if (attempts.lockEvidence(id).isEmpty()) return;
+        CicdBuildAttempt attempt = getAttemptEntity(id);
+        var p = attempt.pipeline;
+        if (attempt.dispatchStatus != DispatchStatus.PENDING_DISPATCH || !analysisOnly(p)
+                || !ExecutionEvidence.context(p, attempt.build.commitSha).equals(attempt.evidenceContext)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Analysis configuration changed");
+        }
+        String key = p.executionProvider == ExecutionProvider.JENKINS ? "REVISION" : "revision";
+        dispatchAttempt(attempt, p, attempt.build.branch, Map.of(key, attempt.build.commitSha));
     }
 
     private void dispatchAttempt(

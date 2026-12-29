@@ -135,20 +135,8 @@ public class SonarQubeService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "BuildAttempt belongs to a different project");
         }
 
-        SonarQubeAnalysis analysis = new SonarQubeAnalysis();
-        analysis.association = assoc;
-        analysis.buildAttempt = attempt;
-        analysis.ceTaskId = ceTaskId == null || ceTaskId.isBlank() ? null : ceTaskId.trim();
-        analysis.lifecycleStatus = analysis.ceTaskId != null
-                ? AnalysisLifecycleStatus.PENDING
-                : AnalysisLifecycleStatus.NOT_STARTED;
-        analysis.qualityGateStatus = QualityGateStatus.UNKNOWN;
-        analysis = analyses.save(analysis);
-
-        if (analysis.ceTaskId != null) {
-            return pollSonarQubeInternal(analysis);
-        }
-        return analysis;
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                "Analysis evidence must be retrieved from the approved execution provider");
     }
 
     @Transactional
@@ -161,89 +149,46 @@ public class SonarQubeService {
 
     @Transactional
     public SonarQubeAnalysis pollSonarQubeInternal(SonarQubeAnalysis analysis) {
-        ProviderConnection conn = analysis.association.connection;
-        try {
-            if (analysis.ceTaskId != null && !analysis.ceTaskId.isBlank()) {
-                Map<String, Object> ceResponse = sonarClient.getCeTask(conn, analysis.ceTaskId);
-                if (ceResponse != null && ceResponse.get("task") instanceof Map<?, ?> task) {
-                    String ceStatus = task.get("status") == null ? "UNKNOWN" : String.valueOf(task.get("status"));
-                    if (task.get("analysisId") != null) {
-                        analysis.analysisId = String.valueOf(task.get("analysisId"));
-                    }
-                    switch (ceStatus.toUpperCase()) {
-                        case "PENDING", "IN_PROGRESS" -> analysis.lifecycleStatus = AnalysisLifecycleStatus.PENDING;
-                        case "SUCCESS" -> analysis.lifecycleStatus = AnalysisLifecycleStatus.COMPLETED;
-                        case "FAILED" -> {
-                            analysis.lifecycleStatus = AnalysisLifecycleStatus.FAILED;
-                            analysis.qualityGateStatus = QualityGateStatus.ERROR;
-                            analysis.errorMessage = task.get("errorMessage") == null
-                                    ? "SonarQube CE task failed"
-                                    : String.valueOf(task.get("errorMessage"));
-                        }
-                        case "CANCELED" -> {
-                            analysis.lifecycleStatus = AnalysisLifecycleStatus.ERRORED;
-                            analysis.qualityGateStatus = QualityGateStatus.UNKNOWN;
-                        }
-                        default -> analysis.lifecycleStatus = AnalysisLifecycleStatus.UNKNOWN;
-                    }
+        var association = org.hibernate.Hibernate.unproxy(analysis.association, SonarQubeProjectAssociation.class);
+        ProviderConnection conn = association.connection;
+        if (analysis.evidenceServerId == null || !analysis.evidenceServerId.equals(conn.id)
+                || conn.status != com.neuroforge.nexus.cicd.domain.CicdEnums.ConnectionStatus.ACTIVE) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Missing authenticated analysis origin");
+        }
+        var response = sonarClient.getCeTask(conn, analysis.ceTaskId);
+        if (response == null || !(response.get("task") instanceof Map<?, ?> task)
+                || !analysis.ceTaskId.equals(task.get("id"))
+                || !association.sonarProjectKey.equals(task.get("componentKey"))) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "SonarQube task identity mismatch");
+        }
+        switch (String.valueOf(task.get("status"))) {
+            case "PENDING", "IN_PROGRESS" -> analysis.lifecycleStatus = AnalysisLifecycleStatus.PENDING;
+            case "SUCCESS" -> {
+                if (!(task.get("analysisId") instanceof String id) || id.isBlank()
+                        || (analysis.analysisId != null && !analysis.analysisId.equals(id))) {
+                    throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Missing or conflicting analysis ID");
                 }
-            }
-
-            if (analysis.lifecycleStatus == AnalysisLifecycleStatus.COMPLETED) {
-                Map<String, Object> gateResponse = analysis.analysisId != null
-                        ? sonarClient.getQualityGateByAnalysisId(conn, analysis.analysisId)
-                        : sonarClient.getQualityGateByProjectKey(conn, analysis.association.sonarProjectKey);
-                if (gateResponse != null && gateResponse.get("projectStatus") instanceof Map<?, ?> ps) {
-                    String status = ps.get("status") == null ? "UNKNOWN" : String.valueOf(ps.get("status"));
-                    analysis.qualityGateStatus = switch (status.toUpperCase()) {
-                        case "OK" -> QualityGateStatus.PASSED;
-                        case "ERROR", "WARN" -> QualityGateStatus.FAILED;
-                        default -> QualityGateStatus.UNKNOWN;
-                    };
+                analysis.analysisId = id;
+                var gate = sonarClient.getQualityGateByAnalysisId(conn, id);
+                if (gate == null || !(gate.get("projectStatus") instanceof Map<?, ?> result)) {
+                    throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Quality gate unavailable");
                 }
-                populateMeasures(analysis, conn);
-                analysis.analyzedAt = LocalDateTime.now();
+                analysis.qualityGateStatus = switch (String.valueOf(result.get("status"))) {
+                    case "OK" -> QualityGateStatus.PASSED;
+                    case "ERROR" -> QualityGateStatus.FAILED;
+                    default -> QualityGateStatus.UNKNOWN;
+                };
+                analysis.lifecycleStatus = AnalysisLifecycleStatus.COMPLETED;
+                if (analysis.analyzedAt == null) analysis.analyzedAt = LocalDateTime.now();
             }
-        } catch (Exception ex) {
-            analysis.errorMessage = ex.getMessage();
-            if (analysis.lifecycleStatus == AnalysisLifecycleStatus.NOT_STARTED) {
-                analysis.lifecycleStatus = AnalysisLifecycleStatus.UNKNOWN;
+            case "FAILED", "CANCELED" -> {
+                analysis.errorMessage = "Compute Engine " + task.get("status");
+                analysis.lifecycleStatus = AnalysisLifecycleStatus.FAILED;
+                analysis.qualityGateStatus = QualityGateStatus.ERROR;
             }
+            default -> analysis.lifecycleStatus = AnalysisLifecycleStatus.UNKNOWN;
         }
         return analyses.save(analysis);
-    }
-
-    @SuppressWarnings("unchecked")
-    private void populateMeasures(SonarQubeAnalysis analysis, ProviderConnection conn) {
-        Map<String, Object> measuresResp = sonarClient.getComponentMeasures(conn, analysis.association.sonarProjectKey);
-        if (measuresResp == null || !(measuresResp.get("component") instanceof Map<?, ?> comp)) {
-            return;
-        }
-        if (!(comp.get("measures") instanceof List<?> measures)) {
-            return;
-        }
-        Map<String, Object> raw = new LinkedHashMap<>();
-        for (Object mObj : measures) {
-            if (mObj instanceof Map<?, ?> m) {
-                String metric = String.valueOf(m.get("metric"));
-                String val = m.get("value") == null ? null : String.valueOf(m.get("value"));
-                raw.put(metric, val);
-                if (val == null) {
-                    continue;
-                }
-                switch (metric) {
-                    case "bugs" -> analysis.bugs = parseIntSafe(val);
-                    case "vulnerabilities" -> analysis.vulnerabilities = parseIntSafe(val);
-                    case "code_smells" -> analysis.codeSmells = parseIntSafe(val);
-                    case "coverage" -> analysis.coverage = parseDecimalSafe(val);
-                    case "duplicated_lines_density" -> analysis.duplicatedLinesDensity = parseDecimalSafe(val);
-                    case "sqale_rating" -> analysis.maintainabilityRating = val;
-                    default -> {
-                    }
-                }
-            }
-        }
-        analysis.rawMetrics = raw;
     }
 
     /**
@@ -259,7 +204,8 @@ public class SonarQubeService {
             return false;
         }
         SonarQubeAnalysis latest = list.getFirst();
-        if (latest.lifecycleStatus != AnalysisLifecycleStatus.COMPLETED) {
+        if (latest.evidenceServerId == null || latest.analysisId == null
+                || latest.lifecycleStatus != AnalysisLifecycleStatus.COMPLETED) {
             return false;
         }
         if (policy == QualityGatePolicy.BLOCK_ON_FAIL) {

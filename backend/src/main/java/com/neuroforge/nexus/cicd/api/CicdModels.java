@@ -377,14 +377,17 @@ public final class CicdModels {
     }
 
     public record SonarAnalysisDto(
-            Long id, Long associationId, String sonarProjectKey, Long buildAttemptId,
+            Long id, Long associationId, String sonarProjectKey, Long buildAttemptId, String triggerSource, Long codeAnalysisRunId,
             String ceTaskId, String analysisId, AnalysisLifecycleStatus lifecycleStatus,
             QualityGateStatus qualityGateStatus, Integer bugs, Integer vulnerabilities,
             Integer codeSmells, BigDecimal coverage, BigDecimal duplicatedLinesDensity,
             String maintainabilityRating, String errorMessage, LocalDateTime analyzedAt) {
         public static SonarAnalysisDto from(SonarQubeAnalysis s) {
+            var mapping = org.hibernate.Hibernate.unproxy(s.association, SonarQubeProjectAssociation.class);
             return new SonarAnalysisDto(
-                    s.id, s.association.id, s.association.sonarProjectKey, s.buildAttempt.id,
+                    s.id, mapping.id, mapping.sonarProjectKey,
+                    s.buildAttempt == null ? null : s.buildAttempt.id, s.triggerSource,
+                    s.codeAnalysisRun == null ? null : s.codeAnalysisRun.id,
                     s.ceTaskId, s.analysisId, s.lifecycleStatus, s.qualityGateStatus,
                     s.bugs, s.vulnerabilities, s.codeSmells, s.coverage,
                     s.duplicatedLinesDensity, s.maintainabilityRating, s.errorMessage, s.analyzedAt);
@@ -427,12 +430,13 @@ public final class CicdModels {
             Long sizeBytes, String os, String architecture, boolean digestVerified,
             ImageAvailabilityStatus availabilityStatus, LocalDateTime publishedAt, LocalDateTime discoveredAt) {
         public static ContainerImageDto from(ContainerImage c) {
+            var repo = org.hibernate.Hibernate.unproxy(c.imageRepository, ContainerImageRepository.class);
             return new ContainerImageDto(
-                    c.id, c.imageRepository.id, c.imageRepository.imageRepository,
+                    c.id, repo.id, repo.imageRepository,
                     c.buildAttempt == null ? null : c.buildAttempt.id,
                     c.pipeline == null ? null : c.pipeline.id,
                     c.project.id, c.digest, c.tag, c.mediaType, c.sizeBytes,
-                    c.os, c.architecture, c.digestVerified, c.availabilityStatus,
+                    c.os, c.architecture, c.digestVerified && c.manifestVerifiedAt != null, c.availabilityStatus,
                     c.publishedAt, c.discoveredAt);
         }
     }

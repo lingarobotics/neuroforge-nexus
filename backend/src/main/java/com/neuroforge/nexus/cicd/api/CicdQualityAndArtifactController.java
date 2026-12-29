@@ -155,6 +155,12 @@ public class CicdQualityAndArtifactController {
                         request.repositoryIntegrationId(), request.imageRepository(), request.discoveryMode())));
     }
 
+    @GetMapping("/projects/{projectId}/docker/publications")
+    public ApiResponse<List<ContainerArtifactService.Publication>> publications(
+            Authentication authentication, @PathVariable Long projectId) {
+        return response("Publication history", containerService.publications(activeUser(authentication), projectId));
+    }
+
     @GetMapping("/projects/{projectId}/docker/images")
     public ApiResponse<List<ContainerImageDto>> listImages(
             Authentication authentication,

@@ -23,5 +23,8 @@ public interface SonarQubeAnalysisRepository extends JpaRepository<SonarQubeAnal
     List<SonarQubeAnalysis> findAllByBuildAttemptIdOrderByIdDesc(Long buildAttemptId);
     List<SonarQubeAnalysis> findAllByAssociationIdOrderByIdDesc(Long associationId);
     List<SonarQubeAnalysis> findAllByAssociationProjectIdOrderByIdDesc(Long projectId);
-    Optional<SonarQubeAnalysis> findByCeTaskId(String ceTaskId);
+    List<SonarQubeAnalysis> findAllByCeTaskId(String ceTaskId);
+    Optional<SonarQubeAnalysis> findByBuildAttemptIdAndEvidenceServerIdIsNotNull(Long attempt);
+    Optional<SonarQubeAnalysis> findByCodeAnalysisRunIdAndEvidenceServerIdIsNotNull(Long run);
+    Optional<SonarQubeAnalysis> findByEvidenceServerIdAndCeTaskId(Long server, String task);
 }

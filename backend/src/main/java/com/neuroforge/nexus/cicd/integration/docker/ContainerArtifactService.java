@@ -42,6 +42,7 @@ public class ContainerArtifactService {
     private final ContainerRegistryClient registryClient;
     private final CicdAccessService access;
     private final CicdAuditService audit;
+    private final com.neuroforge.nexus.cicd.repository.CicdPublicationRepository publications;
 
     public ContainerArtifactService(
             ContainerImageRepositoryRepository imageRepos,
@@ -51,7 +52,8 @@ public class ContainerArtifactService {
             ProviderConnectionService connectionService,
             ContainerRegistryClient registryClient,
             CicdAccessService access,
-            CicdAuditService audit) {
+            CicdAuditService audit, com.neuroforge.nexus.cicd.repository.CicdPublicationRepository publications) {
+        this.publications = publications;
         this.imageRepos = imageRepos;
         this.images = images;
         this.repoIntegrations = repoIntegrations;
@@ -60,6 +62,15 @@ public class ContainerArtifactService {
         this.registryClient = registryClient;
         this.access = access;
         this.audit = audit;
+    }
+
+    public record Publication(Long attemptId, Long repositoryId, String digest, Long imageId, String state,
+                              LocalDateTime reportedAt, LocalDateTime verifiedAt) {}
+
+    public List<Publication> publications(UserAccount actor, Long projectId) {
+        access.requireProjectAccess(actor, projectId);
+        return publications.history(projectId).stream().map(p -> new Publication(p.attemptId, p.repositoryId,
+                p.digest, p.imageId, p.state, p.reportedAt, p.verifiedAt)).toList();
     }
 
     public List<String> discoverRegistryRepositories(UserAccount actor, Long connectionId) {
@@ -87,6 +98,7 @@ public class ContainerArtifactService {
             Long repositoryIntegrationId,
             String imageRepository,
             DiscoveryMode discoveryMode) {
+        ContainerRegistryClient.repositoryPath(imageRepository);
         Project project = access.requirePipelineConfigAuthority(actor, projectId);
         ProviderConnection conn = connectionService.getRequiredActive(registryConnectionId, ProviderType.DOCKER_REGISTRY);
         RepositoryIntegration repoIntegration = null;
@@ -121,12 +133,15 @@ public class ContainerArtifactService {
     @Transactional
     public List<ContainerImage> discoverImagesFromRegistry(UserAccount actor, Long imageRepositoryId) {
         ContainerImageRepository repo = getImageRepository(imageRepositoryId);
-        access.requireProjectAccess(actor, repo.project.id);
+        access.requireBuildOperationAuthority(actor, repo.project.id);
+        if (repo.status != AssociationStatus.ACTIVE) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Image repository is not active");
+        }
         ProviderConnection conn = repo.registryConnection;
 
         List<String> tags = registryClient.listTags(conn, repo.imageRepository);
         List<ContainerImage> discovered = new ArrayList<>();
-        for (String tag : tags) {
+        for (String tag : tags.stream().limit(100).toList()) {
             ManifestResult manifest = registryClient.fetchManifest(conn, repo.imageRepository, tag);
             if (manifest.digest() == null || manifest.digest().isBlank()) {
                 continue;
@@ -139,9 +154,14 @@ public class ContainerArtifactService {
                         c.digest = manifest.digest();
                         return c;
                     });
+            var immutable = registryClient.fetchManifest(conn, repo.imageRepository, manifest.digest());
+            if (!manifest.digest().equals(immutable.digest()) || !manifest.mediaType().equals(immutable.mediaType())) {
+                throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Registry representation changed");
+            }
             img.tag = tag;
             img.mediaType = manifest.mediaType();
             img.sizeBytes = manifest.sizeBytes();
+            img.manifestVerifiedAt = LocalDateTime.now();
             img.digestVerified = true;
             img.availabilityStatus = ImageAvailabilityStatus.AVAILABLE;
             discovered.add(images.save(img));
@@ -165,59 +185,16 @@ public class ContainerArtifactService {
         ContainerImageRepository repo = getImageRepository(imageRepositoryId);
         access.requireProjectAccess(actor, repo.project.id);
 
-        String normalizedDigest = validateImmutableDigest(digest);
-        CicdBuildAttempt attempt = null;
-        if (buildAttemptId != null) {
-            attempt = attempts.findById(buildAttemptId)
-                    .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "BuildAttempt not found"));
-            if (!attempt.build.project.id.equals(repo.project.id)) {
-                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "BuildAttempt belongs to another project");
-            }
-        }
-
-        boolean verified = false;
-        if (verifyWithRegistry) {
-            verified = registryClient.verifyDigestExists(repo.registryConnection, repo.imageRepository, normalizedDigest);
-        }
-
-        ContainerImage img = images.findByImageRepositoryIdAndDigest(repo.id, normalizedDigest)
-                .orElseGet(() -> {
-                    ContainerImage c = new ContainerImage();
-                    c.imageRepository = repo;
-                    c.project = repo.project;
-                    c.digest = normalizedDigest;
-                    return c;
-                });
-        if (attempt != null) {
-            img.buildAttempt = attempt;
-            img.pipeline = attempt.pipeline;
-        }
-        img.tag = (tag == null || tag.isBlank()) ? null : tag.trim();
-        img.mediaType = mediaType;
-        img.sizeBytes = sizeBytes;
-        img.os = os;
-        img.architecture = architecture;
-        img.labels = labels;
-        img.digestVerified = verified;
-        img.availabilityStatus = verified || !verifyWithRegistry
-                ? ImageAvailabilityStatus.AVAILABLE
-                : ImageAvailabilityStatus.UNVERIFIED;
-        img.publishedAt = LocalDateTime.now();
-        img = images.save(img);
-
-        audit.record("CONTAINER_IMAGE_RECORDED", actor, "CONTAINER_IMAGE", img.id.toString(),
-                Map.of("digest", img.digest, "verified", img.digestVerified,
-                        "buildAttemptId", buildAttemptId == null ? 0L : buildAttemptId));
-        return img;
+        validateImmutableDigest(digest);
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN,
+                "Publication evidence must come from the approved CI execution. Use registry discovery for existing images.");
     }
 
     public static String validateImmutableDigest(String digest) {
-        if (digest == null || !digest.trim().startsWith("sha256:") || digest.trim().length() < 15) {
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "An immutable OCI sha256 digest is required (tags like 'latest' are not immutable identities)");
+        if (digest == null || !digest.matches("sha256:[0-9a-f]{64}")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Expected a canonical SHA-256 OCI digest");
         }
-        return digest.trim();
+        return digest;
     }
 
     public ContainerImageRepository getImageRepository(Long id) {

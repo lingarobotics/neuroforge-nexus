@@ -219,7 +219,11 @@ public class WebhookProcessingService {
 
         Map<String, Object> payload = parsePayload(rawBody);
         String taskId = payload.get("taskId") == null ? null : String.valueOf(payload.get("taskId"));
-        SonarQubeAnalysis analysis = taskId == null ? null : sonarAnalyses.findByCeTaskId(taskId).orElse(null);
+        SonarQubeAnalysis analysis = taskId == null ? null : sonarAnalyses.findAllByCeTaskId(taskId).stream()
+                .filter(a -> a.evidenceServerId != null && verifyHmacSha256(
+                        connectionService.decryptWebhookSecret(a.association.connection), rawBody, signatureHeader, ""))
+                .reduce((first, second) -> { throw new ResponseStatusException(HttpStatus.CONFLICT, "Ambiguous task"); })
+                .orElse(null);
 
         boolean signatureValid = false;
         if (analysis != null) {

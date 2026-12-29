@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.neuroforge.nexus.cicd.api.CicdModels.PipelineDto;
+import com.neuroforge.nexus.cicd.api.CodeAnalysisController.CodeAnalysisRunDto;
 import com.neuroforge.nexus.cicd.domain.CicdBuild;
 import com.neuroforge.nexus.cicd.domain.CicdBuildAttempt;
 import com.neuroforge.nexus.cicd.domain.CicdEnums.BuildStatus;
@@ -29,6 +30,7 @@ import com.neuroforge.nexus.cicd.integration.github.GitHubIntegrationService;
 import com.neuroforge.nexus.cicd.integration.jenkins.JenkinsApiClient;
 import com.neuroforge.nexus.cicd.repository.CicdBuildAttemptRepository;
 import com.neuroforge.nexus.cicd.repository.CicdBuildRepository;
+import com.neuroforge.nexus.cicd.repository.CodeAnalysisRunRepository;
 import com.neuroforge.nexus.cicd.repository.PipelineConfigurationRepository;
 import com.neuroforge.nexus.cicd.security.CicdAccessService;
 import com.neuroforge.nexus.cicd.security.CicdAuditService;
@@ -36,6 +38,13 @@ import com.neuroforge.nexus.domain.AppRole;
 import com.neuroforge.nexus.domain.EmploymentStatus;
 import com.neuroforge.nexus.domain.Project;
 import com.neuroforge.nexus.domain.UserAccount;
+import com.neuroforge.nexus.cicd.domain.CicdEnums.*;
+import com.neuroforge.nexus.cicd.domain.CodeAnalysisRun;
+import com.neuroforge.nexus.cicd.integration.docker.ContainerRegistryClient;
+import com.neuroforge.nexus.cicd.integration.sonarqube.SonarQubeApiClient;
+import com.neuroforge.nexus.cicd.integration.sonarqube.SonarQubeService;
+import com.neuroforge.nexus.cicd.repository.CicdPublicationRepository;
+import com.neuroforge.nexus.cicd.repository.SonarQubeAnalysisRepository;
 import jakarta.persistence.EntityManager;
 import java.util.ArrayList;
 import java.util.List;
@@ -46,6 +55,8 @@ import org.hibernate.SessionFactory;
 import org.hibernate.resource.jdbc.spi.StatementInspector;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.api.condition.EnabledIfSystemProperty;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.data.jpa.test.autoconfigure.DataJpaTest;
@@ -72,7 +83,7 @@ import tools.jackson.databind.ObjectMapper;
                 + "com.neuroforge.nexus.cicd.service.CicdFetchPlanTest$SqlCapture"
 })
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
-@Import({BuildExecutionService.class, CicdAccessService.class, CicdDashboardService.class})
+@Import({EvidenceReconciler.class, SonarQubeService.class, BuildExecutionService.class, CicdAccessService.class, CicdDashboardService.class})
 @Transactional(propagation = Propagation.NOT_SUPPORTED)
 class CicdFetchPlanTest {
     @DynamicPropertySource
@@ -87,7 +98,7 @@ class CicdFetchPlanTest {
     }
 
     public static class SqlCapture implements StatementInspector {
-        final List<String> selects = new ArrayList<>();
+        final List<String> selects = java.util.Collections.synchronizedList(new ArrayList<>());
         boolean oversizeNextAttemptQuery;
 
         @Override
@@ -116,6 +127,15 @@ class CicdFetchPlanTest {
     @MockitoBean private JenkinsApiClient jenkins;
     @MockitoBean private PipelineService pipelineService;
     @MockitoBean private CicdAuditService audit;
+
+    @Autowired private EvidenceReconciler evidence;
+    @Autowired private CodeAnalysisRunRepository runs;
+    @Autowired private CicdPublicationRepository publications;
+    @Autowired private SonarQubeAnalysisRepository analyses;
+    @MockitoBean private ContainerRegistryClient registry;
+    @MockitoBean private ProviderConnectionService providers;
+    @MockitoBean private SonarQubeApiClient sonar;
+    @MockitoBean private ExecutionEvidence archives;
 
     private SqlCapture capture;
     private List<String> selects;
@@ -234,6 +254,211 @@ class CicdFetchPlanTest {
         em.persist(attempt);
         build.latestAttemptId = attempt.id;
         return attempt;
+    }
+
+    private PipelineConfiguration approvedPipeline() {
+        var p = pipeline(JENKINS);
+        p.approvalStatus = PipelineApprovalStatus.APPROVED;
+        p.providerConnection.status = p.repositoryIntegration.githubInstallation.connection.status =
+                p.sonarqubeAssociation.connection.status = p.imageRepository.registryConnection.status = ConnectionStatus.ACTIVE;
+        return p;
+    }
+
+    private Long successfulStandaloneBuild() {
+        var tx = new TransactionTemplate(transactions);
+        String sha = "a".repeat(40);
+        when(installations.getInstallationToken(any())).thenReturn("fixture");
+        when(github.branchRevision(any(), any(), any(), any(), any())).thenReturn(sha);
+        when(jenkins.triggerJob(any(), any(), any())).thenReturn(77L);
+        Long id = tx.execute(x -> {
+            pipeline = approvedPipeline();
+            pipeline.imageRepository = null;
+            pipeline.workflowOrJobIdentifier = "NeuroForge-Code-Analysis";
+            var dto = service.prepareAnalysis(owner, pipeline);
+            var run = new CodeAnalysisRun();
+            run.executionAttemptId = dto.id();
+            run.project = project;
+            run.association = pipeline.sonarqubeAssociation;
+            run.repositoryIntegration = pipeline.repositoryIntegration;
+            run.branch = pipeline.branch;
+            run.initiatedBy = owner;
+            em.persist(run);
+            return dto.id();
+        });
+        service.dispatchAnalysis(id);
+        tx.executeWithoutResult(x -> {
+            var a = em.find(CicdBuildAttempt.class, id);
+            assertThat(a.jenkinsQueueId).isEqualTo(77L);
+            assertThat(a.build.commitSha).isEqualTo(sha);
+            a.jenkinsBuildNumber = 6;
+            a.status = BuildStatus.SUCCEEDED;
+        });
+        return id;
+    }
+
+    @Test
+    void firstPollAfterExpiryTimesOutBeforeFetchingTheArchive() {
+        Long id = successfulStandaloneBuild();
+        var tx = new TransactionTemplate(transactions);
+        tx.executeWithoutResult(x ->
+                em.find(CicdBuildAttempt.class, id).evidenceUntil = java.time.LocalDateTime.now().minusHours(9));
+        assertThat(attempts.pendingEvidence()).contains(id);
+        tx.executeWithoutResult(x -> evidence.process(id, true));
+        assertThat(attempts.pendingEvidence()).doesNotContain(id);
+        var run = runs.findByExecutionAttemptId(id).orElseThrow();
+        assertThat(run.status).isEqualTo(CodeAnalysisRun.RunStatus.TIMED_OUT);
+        assertThat(run.failureCategory).isEqualTo("EVIDENCE_TIMEOUT");
+        verifyNoInteractions(archives, sonar);
+    }
+
+    @Test
+    void missingStandaloneArchiveClosesRunAfterTransientFailure() {
+        var tx = new TransactionTemplate(transactions);
+        Long id = successfulStandaloneBuild();
+        when(archives.retrieve(any(), eq("sonar")))
+                .thenThrow(new JenkinsApiClient.ArtifactHttpException(503))
+                .thenThrow(new JenkinsApiClient.ArtifactHttpException(404));
+        tx.executeWithoutResult(x -> evidence.process(id, true));
+        assertThat(attempts.pendingEvidence()).contains(id);
+        tx.executeWithoutResult(x -> evidence.process(id, true));
+        assertThat(attempts.pendingEvidence()).doesNotContain(id);
+        var run = runs.findByExecutionAttemptId(id).orElseThrow();
+        assertThat(run.status).isEqualTo(CodeAnalysisRun.RunStatus.FAILED);
+        assertThat(run.failureCategory).isEqualTo("JENKINS_ARTIFACT_HTTP_404");
+        assertThat(run.ceTaskId).isNull();
+        verifyNoInteractions(sonar);
+    }
+
+    @Test
+    void submittedRunKeepsPollingTheSameTaskUntilItsGateIsAvailable() {
+        var tx = new TransactionTemplate(transactions);
+        Long id = successfulStandaloneBuild();
+        String key = pipeline.sonarqubeAssociation.sonarProjectKey;
+        when(archives.retrieve(any(), eq("sonar")))
+                .thenReturn(new ObjectMapper().createObjectNode().put("task", "ce-poll"));
+        when(sonar.getCeTask(any(), eq("ce-poll")))
+                .thenReturn(Map.of("task", Map.of("id", "ce-poll", "componentKey", key, "status", "PENDING")))
+                .thenReturn(Map.of("task", Map.of("id", "ce-poll", "componentKey", key, "status", "IN_PROGRESS")))
+                .thenReturn(Map.of("task", Map.of("id", "ce-poll", "componentKey", key, "status", "SUCCESS",
+                        "analysisId", "analysis-poll")));
+        when(sonar.getQualityGateByAnalysisId(any(), eq("analysis-poll")))
+                .thenReturn(Map.of("projectStatus", Map.of("status", "OK")));
+
+        // Submission, PENDING and IN_PROGRESS each commit in a separate scheduler transaction.
+        for (int pass = 0; pass < 3; pass++) {
+            tx.executeWithoutResult(x -> evidence.process(id, true));
+            var dto = CodeAnalysisRunDto.from(runs.findByExecutionAttemptId(id).orElseThrow());
+            assertThat(dto.status()).isEqualTo("SUBMITTED");
+            assertThat(dto.ceTaskId()).isEqualTo("ce-poll");
+            assertThat(dto.analysisId()).isNull();
+            assertThat(dto.failureCategory()).isNull();
+            assertThat(attempts.pendingEvidence()).contains(id);
+        }
+        tx.executeWithoutResult(x -> evidence.process(id, true));
+        var dto = CodeAnalysisRunDto.from(runs.findByExecutionAttemptId(id).orElseThrow());
+        assertThat(dto.status()).isEqualTo("COMPLETED");
+        assertThat(dto.analysisId()).isEqualTo("analysis-poll");
+        assertThat(attempts.pendingEvidence()).doesNotContain(id);
+        assertThat(analyses.findAllByCeTaskId("ce-poll")).singleElement()
+                .satisfies(a -> assertThat(a.qualityGateStatus).isEqualTo(QualityGateStatus.PASSED));
+        org.mockito.Mockito.verify(archives).retrieve(any(), eq("sonar"));
+        org.mockito.Mockito.verify(sonar).getQualityGateByAnalysisId(any(), eq("analysis-poll"));
+    }
+
+    @ParameterizedTest
+    @CsvSource({"FAILED,FAILED,CE_FAILED", "CANCELED,CANCELLED,CE_CANCELLED"})
+    void unsuccessfulCeClosesTheRunWithoutChangingJenkinsSuccess(String ce, String status, String reason) {
+        var tx = new TransactionTemplate(transactions);
+        Long id = successfulStandaloneBuild();
+        String task = "ce-" + ce;
+        when(archives.retrieve(any(), eq("sonar"))).thenReturn(new ObjectMapper().createObjectNode().put("task", task));
+        when(sonar.getCeTask(any(), eq(task))).thenReturn(Map.of("task", Map.of("id", task,
+                "componentKey", pipeline.sonarqubeAssociation.sonarProjectKey, "status", ce)));
+        tx.executeWithoutResult(x -> evidence.process(id, true));
+        tx.executeWithoutResult(x -> evidence.process(id, true));
+        var dto = CodeAnalysisRunDto.from(runs.findByExecutionAttemptId(id).orElseThrow());
+        assertThat(dto.status()).isEqualTo(status);
+        assertThat(dto.failureCategory()).isEqualTo(reason);
+        assertThat(dto.failureMessage()).isEqualTo(reason.replace('_', ' '));
+        assertThat(dto.analysisId()).isNull();
+        assertThat(attempts.findById(id).orElseThrow().status).isEqualTo(BuildStatus.SUCCEEDED);
+        assertThat(attempts.pendingEvidence()).doesNotContain(id);
+    }
+
+    @Test
+    void independentDispatchAndFailedGateKeepTheExactStandaloneOrigin() {
+        var tx = new TransactionTemplate(transactions);
+        Long id = successfulStandaloneBuild();
+        var task = new ObjectMapper().createObjectNode().put("task", "ce42");
+        when(archives.retrieve(any(), eq("sonar"))).thenReturn(task);
+        when(sonar.getCeTask(any(), eq("ce42"))).thenReturn(Map.of("task", Map.of(
+                "id", "ce42", "componentKey", pipeline.sonarqubeAssociation.sonarProjectKey,
+                "status", "SUCCESS", "analysisId", "analysis42")));
+        when(sonar.getQualityGateByAnalysisId(any(), eq("analysis42")))
+                .thenReturn(Map.of("projectStatus", Map.of("status", "ERROR")));
+        tx.executeWithoutResult(x -> evidence.process(id, true));
+        assertThat(attempts.pendingEvidence()).contains(id);
+        tx.executeWithoutResult(x -> evidence.process(id, true));
+        assertThat(attempts.pendingEvidence()).doesNotContain(id);
+        tx.executeWithoutResult(x -> evidence.process(id, true));
+        tx.executeWithoutResult(x -> {
+            var result = analyses.findByEvidenceServerIdAndCeTaskId(pipeline.sonarqubeAssociation.connection.id, "ce42").orElseThrow();
+            assertThat(result.buildAttempt).isNull();
+            assertThat(result.triggerSource).isEqualTo("STANDALONE");
+            assertThat(result.codeAnalysisRun.status).isEqualTo(CodeAnalysisRun.RunStatus.COMPLETED);
+            assertThat(result.codeAnalysisRun.ceTaskId).isEqualTo("ce42");
+            assertThat(result.codeAnalysisRun.analysisId).isEqualTo("analysis42");
+            assertThat(result.qualityGateStatus).isEqualTo(QualityGateStatus.FAILED);
+        });
+        org.mockito.Mockito.verify(archives).retrieve(any(), eq("sonar"));
+        verifyNoInteractions(registry);
+    }
+
+    @Test
+    void concurrentPublicationRetriesPreserveBothProducersAndCicdOrigin() throws Exception {
+        var tx = new TransactionTemplate(transactions);
+        var ids = tx.execute(x -> {
+            pipeline = approvedPipeline();
+            var first = build(BuildStatus.SUCCEEDED, 1L);
+            var second = build(BuildStatus.SUCCEEDED, 2L);
+            for (var a : List.of(first, second)) {
+                a.build.commitSha = "b".repeat(40);
+                a.evidenceContext = ExecutionEvidence.context(pipeline, a.build.commitSha);
+                a.evidenceUntil = java.time.LocalDateTime.now().plusMinutes(10);
+            }
+            return List.of(first.id, second.id);
+        });
+        String digest = "sha256:" + "1".repeat(64);
+        var mapper = new ObjectMapper();
+        var oci = mapper.createObjectNode().put("digest", digest);
+        var task = mapper.createObjectNode().put("task", "ce-ci");
+        when(archives.retrieve(any(), eq("oci"))).thenReturn(oci);
+        when(archives.retrieve(any(), eq("sonar"))).thenReturn(task);
+        when(registry.fetchManifest(any(), eq("owner/app"), eq(digest)))
+                .thenThrow(new IllegalStateException("unavailable"))
+                .thenReturn(new ContainerRegistryClient.ManifestResult(digest, "application/vnd.oci.image.index.v1+json", 60L, Map.of()));
+        tx.executeWithoutResult(x -> evidence.process(ids.getFirst(), true));
+        var result = analyses.findByBuildAttemptIdAndEvidenceServerIdIsNotNull(ids.getFirst()).orElseThrow();
+        assertThat(result.codeAnalysisRun).isNull();
+        assertThat(result.triggerSource).isEqualTo("CICD_BUILD");
+        for (var id : ids) {
+            Runnable delivery = () -> tx.executeWithoutResult(x -> evidence.process(id, false));
+            delivery.run();
+            if (id.equals(ids.getFirst())) {
+                delivery.run();
+                assertThat(publications.findById(id).orElseThrow().state).isEqualTo("UNAVAILABLE");
+            }
+            try (var pool = java.util.concurrent.Executors.newFixedThreadPool(2)) {
+                var one = pool.submit(delivery);
+                var two = pool.submit(delivery);
+                one.get();
+                two.get();
+            }
+        }
+        var rows = publications.findAllById(ids);
+        assertThat(rows).hasSize(2).allMatch(p -> "VERIFIED".equals(p.state));
+        assertThat(rows.getFirst().imageId).isNotNull().isEqualTo(rows.getLast().imageId);
+        org.mockito.Mockito.verify(archives, org.mockito.Mockito.times(2)).retrieve(any(), eq("oci"));
     }
 
     private CicdBuildAttempt queued(ExecutionProvider provider) {

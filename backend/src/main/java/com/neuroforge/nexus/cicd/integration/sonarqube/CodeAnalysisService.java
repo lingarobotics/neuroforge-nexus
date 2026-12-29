@@ -28,25 +28,32 @@ public class CodeAnalysisService {
     private final SonarQubeProjectAssociationRepository associations;
     private final RepositoryIntegrationRepository repositories;
     private final ProviderConnectionService connectionService;
-    private final ScannerRunnerClient runnerClient;
+    private final com.neuroforge.nexus.cicd.service.BuildExecutionService builds;
     private final SonarQubeApiClient sonarClient;
     private final CicdAccessService access;
     private final CicdAuditService audit;
 
+    private final com.neuroforge.nexus.cicd.service.PipelineService pipelines;
+    private final org.springframework.context.ApplicationEventPublisher events;
+
     public CodeAnalysisService(
+            com.neuroforge.nexus.cicd.service.PipelineService pipelines,
+            org.springframework.context.ApplicationEventPublisher events,
             CodeAnalysisRunRepository runs,
             SonarQubeProjectAssociationRepository associations,
             RepositoryIntegrationRepository repositories,
             ProviderConnectionService connectionService,
-            ScannerRunnerClient runnerClient,
+            com.neuroforge.nexus.cicd.service.BuildExecutionService builds,
             SonarQubeApiClient sonarClient,
             CicdAccessService access,
             CicdAuditService audit) {
+        this.pipelines = pipelines;
+        this.events = events;
         this.runs = runs;
         this.associations = associations;
         this.repositories = repositories;
         this.connectionService = connectionService;
-        this.runnerClient = runnerClient;
+        this.builds = builds;
         this.sonarClient = sonarClient;
         this.access = access;
         this.audit = audit;
@@ -66,7 +73,7 @@ public class CodeAnalysisService {
             Long repositoryIntegrationId,
             String branch,
             String commitSha,
-            Map<String, Object> analysisConfig) {
+            Map<String, Object> analysisConfig, Long pipelineId) {
         Project project = access.requirePipelineConfigAuthority(actor, projectId);
         SonarQubeProjectAssociation assoc = associations.findById(associationId)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "SonarQube association not found"));
@@ -82,42 +89,48 @@ public class CodeAnalysisService {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Repository does not belong to this project");
         }
 
+        if (pipelineId == null || (analysisConfig != null && !analysisConfig.isEmpty())) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Select an approved analysis pipeline without custom commands");
+        }
+        var pipeline = pipelines.getPipelineEntity(pipelineId);
+        var mapping = org.hibernate.Hibernate.unproxy(pipeline.sonarqubeAssociation, SonarQubeProjectAssociation.class);
+        if (!pipeline.project.id.equals(projectId) || !pipeline.repositoryIntegration.id.equals(repo.id)
+                || !assoc.repositoryIntegration.id.equals(repo.id) || !pipeline.branch.equals(branch)
+                || mapping == null || !mapping.id.equals(associationId) || pipeline.imageRepository != null
+                || assoc.status != com.neuroforge.nexus.cicd.domain.CicdEnums.AssociationStatus.ACTIVE) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Analysis must match the approved repository, branch and project");
+        }
+        if (!sonarClient.matchesProject(assoc.connection, assoc.sonarProjectKey)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "SonarQube project could not be confirmed");
+        }
+        var attempt = builds.prepareAnalysis(actor, pipeline);
         CodeAnalysisRun run = new CodeAnalysisRun();
         run.project = project;
         run.association = assoc;
         run.repositoryIntegration = repo;
         run.branch = branch.trim();
-        run.commitSha = commitSha == null || commitSha.isBlank() ? null : commitSha.trim();
-        run.analysisConfig = analysisConfig;
+        run.executionAttemptId = attempt.id();
+        run.runnerJobId = attempt.correlationUuid();
         run.status = RunStatus.QUEUED;
         run.initiatedBy = actor;
         run.startedAt = LocalDateTime.now();
-        run = runs.save(run);
-
-        try {
-            String sonarToken = connectionService.decryptCredential(assoc.connection);
-            Map<String, Object> payload = Map.of(
-                    "runId", run.id,
-                    "repoUrl", repo.htmlUrl != null ? repo.htmlUrl : "",
-                    "branch", run.branch,
-                    "sonarHostUrl", assoc.connection.baseUrl,
-                    "sonarProjectKey", assoc.sonarProjectKey,
-                    "sonarToken", sonarToken != null ? sonarToken : "");
-            Map<String, Object> runnerResponse = runnerClient.submitScanJob(payload);
-            if (runnerResponse != null && runnerResponse.get("jobId") != null) {
-                run.runnerJobId = String.valueOf(runnerResponse.get("jobId"));
-                run.status = RunStatus.RUNNING;
-            }
-        } catch (Exception ex) {
-            run.status = RunStatus.FAILED;
-            run.failureCategory = "RUNNER_DISPATCH_FAILED";
-            run.failureMessage = "Scanner runner unavailable: " + ex.getClass().getSimpleName();
-            run.completedAt = LocalDateTime.now();
+        run.commitSha = builds.getBuildEntity(attempt.buildId()).commitSha;
+        if (commitSha != null && !commitSha.isBlank() && !commitSha.equals(run.commitSha)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Revision differs from the approved branch head");
         }
         run = runs.save(run);
+        events.publishEvent(new AnalysisQueued(attempt.id()));
         audit.record("CODE_ANALYSIS_RUN_STARTED", actor, "CODE_ANALYSIS_RUN", run.id.toString(),
                 Map.of("projectId", project.id, "status", run.status.name()));
         return run;
+    }
+
+    public record AnalysisQueued(Long attemptId) {}
+
+    @org.springframework.transaction.event.TransactionalEventListener
+    @Transactional(propagation = org.springframework.transaction.annotation.Propagation.REQUIRES_NEW)
+    public void dispatch(AnalysisQueued event) {
+        builds.dispatchAnalysis(event.attemptId());
     }
 
     public Map<String, Object> getProjectMeasures(UserAccount actor, Long projectId, Long associationId) {

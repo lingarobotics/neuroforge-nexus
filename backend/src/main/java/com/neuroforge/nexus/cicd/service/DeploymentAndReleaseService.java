@@ -44,6 +44,19 @@ import org.springframework.web.server.ResponseStatusException;
  */
 @Service
 public class DeploymentAndReleaseService {
+    private void requireVerifiedPublication(CicdBuildAttempt attempt, ContainerImage image) {
+        var repo = org.hibernate.Hibernate.unproxy(attempt.pipeline.imageRepository,
+                com.neuroforge.nexus.cicd.domain.ContainerImageRepository.class);
+        if (repo == null || !org.hibernate.Hibernate.unproxy(image.imageRepository,
+                com.neuroforge.nexus.cicd.domain.ContainerImageRepository.class).id.equals(repo.id) || !image.digestVerified
+                || image.manifestVerifiedAt == null || !"AVAILABLE".equals(image.availabilityStatus.name())
+                || !"ACTIVE".equals(repo.registryConnection.status.name()) || !"ACTIVE".equals(repo.status.name())
+                || !publications.existsByAttemptIdAndRepositoryIdAndImageIdAndDigestAndState(
+                        attempt.id, repo.id, image.id, image.digest, "VERIFIED")) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Verified publication for this attempt is required");
+        }
+    }
+
     private final CicdEnvironmentRepository environments;
     private final CicdDeploymentRepository deployments;
     private final DeploymentApprovalRepository approvals;
@@ -56,6 +69,7 @@ public class DeploymentAndReleaseService {
     private final CicdAccessService access;
     private final CicdAuditService audit;
     private final CicdProperties properties;
+    private final com.neuroforge.nexus.cicd.repository.CicdPublicationRepository publications;
 
     public DeploymentAndReleaseService(
             CicdEnvironmentRepository environments,
@@ -69,7 +83,9 @@ public class DeploymentAndReleaseService {
             SonarQubeService sonarService,
             CicdAccessService access,
             CicdAuditService audit,
-            CicdProperties properties) {
+            CicdProperties properties,
+            com.neuroforge.nexus.cicd.repository.CicdPublicationRepository publications) {
+        this.publications = publications;
         this.environments = environments;
         this.deployments = deployments;
         this.approvals = approvals;
@@ -200,6 +216,12 @@ public class DeploymentAndReleaseService {
         }
 
         ContainerImage image = null;
+        var context = attempt.evidenceContext;
+        boolean standalone = context != null && "STANDALONE".equals(context.get("origin"));
+        boolean requiresImage = pipeline.imageRepository != null || (context != null && context.containsKey("registry"));
+        if (standalone || BuildExecutionService.analysisOnly(pipeline) || (requiresImage && containerImageId == null)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "A deployable build and its verified image are required");
+        }
         String intendedDigest = null;
         if (containerImageId != null) {
             image = images.findById(containerImageId)
@@ -207,6 +229,7 @@ public class DeploymentAndReleaseService {
             if (!image.project.id.equals(env.project.id)) {
                 throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Container image belongs to another project");
             }
+            requireVerifiedPublication(attempt, image);
             intendedDigest = image.digest;
         }
 
@@ -275,6 +298,9 @@ public class DeploymentAndReleaseService {
                     "Production deployment requires provider-side deployment protection verification");
         }
 
+        if (approved && deployment.containerImage != null) {
+            requireVerifiedPublication(deployment.buildAttempt, deployment.containerImage);
+        }
         approval.approver = actor;
         approval.decision = approved ? ApprovalDecision.APPROVED : ApprovalDecision.REJECTED;
         approval.providerProtectionVerified = providerProtectionVerified;
@@ -324,6 +350,9 @@ public class DeploymentAndReleaseService {
             return new DeploymentVerificationResult(deployment, null);
         }
 
+        if (deployment.containerImage != null) {
+            requireVerifiedPublication(deployment.buildAttempt, deployment.containerImage);
+        }
         if (deployment.intendedDigest != null) {
             boolean matches = deployment.reportedDeployedDigest != null
                     && deployment.intendedDigest.equals(deployment.reportedDeployedDigest);
@@ -339,7 +368,7 @@ public class DeploymentAndReleaseService {
                 return new DeploymentVerificationResult(deployment, null);
             }
         } else {
-            deployment.digestVerified = true;
+            deployment.digestVerified = false;
         }
 
         deployment.status = DeploymentStatus.SUCCEEDED;
@@ -365,6 +394,9 @@ public class DeploymentAndReleaseService {
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Target release not found"));
         if (!targetRelease.project.id.equals(failed.project.id)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Target release belongs to another project");
+        }
+        if (targetRelease.containerImage != null) {
+            requireVerifiedPublication(targetRelease.deployment.buildAttempt, targetRelease.containerImage);
         }
         if (targetRelease.deployment.id.equals(failed.id)) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Cannot roll back a deployment to itself");
@@ -416,6 +448,9 @@ public class DeploymentAndReleaseService {
             return rollbacks.save(rollback);
         }
 
+        if (rollback.restoredImage != null) {
+            requireVerifiedPublication(rollback.targetDeployment.buildAttempt, rollback.restoredImage);
+        }
         if (rollback.targetDigest != null) {
             boolean matches = rollback.verifiedRestoredDigest != null
                     && rollback.targetDigest.equals(rollback.verifiedRestoredDigest);
@@ -427,7 +462,7 @@ public class DeploymentAndReleaseService {
                 return rollbacks.save(rollback);
             }
         } else {
-            rollback.digestVerified = true;
+            rollback.digestVerified = false;
         }
 
         rollback.status = RollbackStatus.SUCCEEDED;

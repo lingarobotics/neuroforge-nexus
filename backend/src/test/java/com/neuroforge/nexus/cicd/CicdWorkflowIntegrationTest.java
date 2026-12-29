@@ -98,6 +98,8 @@ class CicdWorkflowIntegrationTest {
     @Autowired private SonarQubeService sonarService;
     @Autowired private SonarQubeAnalysisRepository sonarAnalysisRepo;
     @Autowired private ContainerArtifactService containerService;
+    @Autowired private com.neuroforge.nexus.cicd.repository.ContainerImageRepositoryJpa images;
+    @Autowired private com.neuroforge.nexus.cicd.repository.CicdPublicationRepository publications;
     @Autowired private DeploymentAndReleaseService deploymentService;
     @Autowired private WebhookProcessingService webhookService;
     @Autowired private CicdDashboardService dashboardService;
@@ -263,6 +265,9 @@ class CicdWorkflowIntegrationTest {
         SonarQubeAnalysis sonar = new SonarQubeAnalysis();
         sonar.association = sonarAssoc;
         sonar.buildAttempt = attempt;
+        sonar.evidenceServerId = sonarConn.id;
+        sonar.analysisId = "fixture-analysis";
+        sonar.ceTaskId = "fixture-task";
         sonar.lifecycleStatus = AnalysisLifecycleStatus.COMPLETED;
         sonar.qualityGateStatus = QualityGateStatus.FAILED;
         sonar = sonarAnalysisRepo.save(sonar);
@@ -270,9 +275,27 @@ class CicdWorkflowIntegrationTest {
         List<CicdEnvironment> envs = deploymentService.ensureAndListEnvironments(admin, project.id);
         CicdEnvironment prodEnv = envs.stream().filter(e -> e.name == EnvironmentName.PRODUCTION).findFirst().orElseThrow();
 
-        ContainerImage img1 = containerService.recordPublishedImage(
-                devops, imageRepo.id, attempt.id, "sha256:11111111111111111111111111111111",
-                "v1.0.0", "application/vnd.oci.image.manifest.v1+json", 1024L, "linux", "amd64", null, false);
+        String digest = "sha256:" + "1".repeat(64);
+        Long imageRepoId = imageRepo.id;
+        assertThrows(ResponseStatusException.class, () -> containerService.recordPublishedImage(
+                devops, imageRepoId, attemptId, digest, "v1.0.0", null, null, null, null, null, false));
+        ContainerImage fixture = new ContainerImage();
+        fixture.imageRepository = imageRepo;
+        fixture.project = project;
+        fixture.pipeline = pipeline;
+        fixture.buildAttempt = attempt;
+        fixture.digest = digest;
+        fixture.digestVerified = true;
+        fixture.manifestVerifiedAt = java.time.LocalDateTime.now();
+        ContainerImage img1 = images.save(fixture);
+        var publication = new com.neuroforge.nexus.cicd.domain.CicdPublication();
+        publication.attemptId = attemptId;
+        publication.repositoryId = imageRepo.id;
+        publication.imageId = img1.id;
+        publication.digest = digest;
+        publication.state = "VERIFIED";
+        publication.reportedAt = publication.verifiedAt = fixture.manifestVerifiedAt;
+        publications.save(publication);
 
         // Quality Gate FAILED blocks deployment
         assertThrows(ResponseStatusException.class, () ->
@@ -280,6 +303,16 @@ class CicdWorkflowIntegrationTest {
 
         sonar.qualityGateStatus = QualityGateStatus.PASSED;
         sonarAnalysisRepo.save(sonar);
+
+        // The manifest alone cannot authorize deployment, even after the gate passes.
+        publication.state = "UNAVAILABLE";
+        publications.save(publication);
+        assertThrows(ResponseStatusException.class, () ->
+                deploymentService.initiateDeployment(devops, prodEnv.id, attemptId, img1.id, "v1.0.0"));
+        publication.state = "VERIFIED";
+        publications.save(publication);
+        assertThrows(ResponseStatusException.class, () ->
+                deploymentService.initiateDeployment(devops, prodEnv.id, attemptId, null, "v1.0.0"));
 
         // 9. Production deployment & two-layer approval (DevOps forbidden, no self-approval)
         CicdDeployment dep1 = deploymentService.initiateDeployment(devops, prodEnv.id, attemptId, img1.id, "v1.0.0");
