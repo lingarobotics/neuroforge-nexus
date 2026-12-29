@@ -417,7 +417,9 @@
                       @if (canConfigurePipeline && p.approvalStatus === 'APPROVED') {
                         <button type="button" class="btn btn-outline btn-sm" (click)="togglePipeline(p)">{{ p.enabled ? 'Disable' : 'Enable' }}</button>
                       }
-                      @if (canOperateBuilds && p.enabled) {
+                      @if (canOperateBuilds && p.enabled && isAnalysisPipeline(p)) {
+                        <a routerLink="/code-analysis" [queryParams]="{project: selectedProjectId}">Run analysis</a>
+                      } @else if (canOperateBuilds && p.enabled) {
                         <button type="button" class="btn btn-primary btn-sm" (click)="triggerBuild(p.id)">Run</button>
                       }
                     </td>
@@ -435,7 +437,8 @@
           <form (ngSubmit)="createPipeline()">
             <div class="form-group">
               <label class="form-label">Repository</label>
-              <select class="form-control" [(ngModel)]="newPipeline.repositoryIntegrationId" name="pipeRepo" required>
+              <select class="form-control" [(ngModel)]="newPipeline.repositoryIntegrationId"
+                (ngModelChange)="newPipeline.sonarqubeAssociationId = newPipeline.imageRepositoryId = null" name="pipeRepo" required>
                 @for (r of repositories; track r.id) {
                   <option [ngValue]="r.id">{{ r.fullName }}</option>
                 }
@@ -486,6 +489,26 @@
                 <option value="DISABLED">DISABLED</option>
               </select>
             </div>
+            <label>SonarQube mapping
+              <select class="form-control" name="pipeAnalysis" [(ngModel)]="newPipeline.sonarqubeAssociationId">
+                <option [ngValue]="null">None</option>
+                @for (a of sonarAssociations; track a.id) {
+                  @if (a.repositoryIntegrationId === newPipeline.repositoryIntegrationId) {
+                    <option [ngValue]="a.id">{{ a.sonarProjectKey }}</option>
+                  }
+                }
+              </select>
+            </label>
+            <label>Publication repository
+              <select class="form-control" name="pipeRegistry" [(ngModel)]="newPipeline.imageRepositoryId">
+                <option [ngValue]="null">None</option>
+                @for (r of imageRepos; track r.id) {
+                  @if (r.repositoryIntegrationId === newPipeline.repositoryIntegrationId) {
+                    <option [ngValue]="r.id">{{ r.imageRepository }}</option>
+                  }
+                }
+              </select>
+            </label>
             <button type="submit" class="btn btn-primary">Save Pipeline</button>
           </form>
         </div>
@@ -562,6 +585,15 @@
 
   <!-- TAB 5: SONARQUBE & DOCKER -->
   @if (activeTab === 'quality') {
+    <div class="actions mb-4">
+      <a routerLink="/code-analysis" [queryParams]="{project: selectedProjectId}" class="btn btn-primary">Code Analysis</a>
+      <a routerLink="/containers" [queryParams]="{project: selectedProjectId}" class="btn btn-outline">Container Management</a>
+    </div>
+    @if (!selectedProjectId) { <p>Select a project.</p> }
+    @else if (qualityState === 'loading') { <p role="status">Loading quality and image records?</p> }
+    @else if (qualityState === 'error') {
+      <p role="alert">Could not retrieve project records. <button (click)="refreshProjectData()">Retry</button></p>
+    } @else {
     <div class="two-col-grid mb-4">
       <div class="card">
         <h3>SonarQube Analyses</h3>
@@ -574,7 +606,7 @@
               @for (s of sonarAnalyses; track s.id) {
                 <tr>
                   <td>{{ s.sonarProjectKey }}</td>
-                  <td>#{{ s.buildAttemptId }}</td>
+                  <td>{{ s.triggerSource === 'STANDALONE' ? 'Analysis #' + s.codeAnalysisRunId : 'Build attempt #' + s.buildAttemptId }}</td>
                   <td>{{ s.lifecycleStatus }}</td>
                   <td><span class="badge">{{ s.qualityGateStatus }}</span></td>
                   <td>{{ s.bugs ?? '-' }} / {{ s.vulnerabilities ?? '-' }} / {{ s.codeSmells ?? '-' }}</td>
@@ -599,7 +631,7 @@
                   <td>{{ img.imageRepository }}</td>
                   <td>{{ img.tag ?? '-' }}</td>
                   <td><code>{{ img.digest | slice:0:24 }}...</code></td>
-                  <td>{{ img.digestVerified ? 'VERIFIED' : 'UNVERIFIED' }}</td>
+                  <td>{{ img.digestVerified ? 'Manifest verified' : 'Unverified' }}</td>
                 </tr>
               }
             </tbody>
@@ -607,6 +639,8 @@
         }
       </div>
     </div>
+  }
+
   }
 
   <!-- TAB 6: ENVIRONMENTS, DEPLOYMENTS, RELEASES & ROLLBACKS -->

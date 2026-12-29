@@ -1,7 +1,7 @@
 import { CommonModule } from '@angular/common';
 import { Component, OnInit, inject } from '@angular/core';
 import { FormsModule } from '@angular/forms';
-import { ActivatedRoute, ParamMap, Router } from '@angular/router';
+import { ActivatedRoute, ParamMap, Router, RouterLink } from '@angular/router';
 import { catchError, forkJoin, of } from 'rxjs';
 import { AuthStateService } from '../../../core/auth/auth-state.service';
 import { CicdApiService } from '../../../core/services/cicd-api.service';
@@ -20,6 +20,7 @@ import {
   GitHubDiscoveredRepositoryDto,
   GitHubInstallationDto,
   PipelineDto,
+  isAnalysisPipeline,
   ProviderConnectionDto,
   ProviderType,
   QualityGatePolicy,
@@ -35,7 +36,7 @@ type CicdTab = 'overview' | 'connections' | 'pipelines' | 'builds' | 'quality' |
 @Component({
   selector: 'app-cicd-dashboard',
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, RouterLink],
   templateUrl: './cicd-dashboard.component.html',
   styleUrl: './cicd-dashboard.component.css'
 })
@@ -264,44 +265,118 @@ export class CicdDashboardComponent implements OnInit {
 
   onProjectChange(): void {
     this.selectedBuildId = null;
+    this.newPipeline.sonarqubeAssociationId = this.newPipeline.imageRepositoryId = null;
+    this.repositories = [];
+    this.pipelines = [];
+    this.builds = [];
+    this.sonarAnalyses = [];
+    this.images = [];
     this.selectedBuildAttempts = [];
     this.refreshProjectData();
   }
 
+  qualityState: 'loading' | 'ready' | 'error' = 'loading';
+  readonly isAnalysisPipeline = isAnalysisPipeline;
+  private refreshId = 0;
+
   refreshProjectData(): void {
+    const request = ++this.refreshId;
     if (!this.selectedProjectId) return;
     const pid = this.selectedProjectId;
     this.loading = true;
     this.errorMessage = null;
 
+    const current = () => request === this.refreshId && pid === this.selectedProjectId;
+    const failed = () => {
+      if (current()) this.errorMessage = 'Some CI/CD records could not be loaded. Please refresh.';
+    };
     this.cicdApi.getDashboard(pid).subscribe({
       next: (res) => {
+        if (!current()) return;
         this.dashboard = res.data;
         this.loading = false;
       },
       error: (err) => {
+        if (!current()) return;
         this.loading = false;
         this.errorMessage = err?.error?.message ?? 'Failed to load CI/CD dashboard metrics.';
       }
     });
     this.cicdApi.listProjectRepositories(pid).subscribe({
       next: (r) => {
-        this.repositories = r.data ?? [];
+        if (!current()) return;
+        if (!r.success || !r.data) return failed();
+        this.repositories = r.data;
         for (const repo of this.repositories) {
           this.allKnownRegisteredRepoIds.add(repo.externalRepoId);
         }
-      }
+      }, error: failed
     });
-    this.cicdApi.listPipelines(pid).subscribe({ next: (r) => (this.pipelines = r.data ?? []) });
-    this.cicdApi.listBuilds(pid).subscribe({ next: (r) => (this.builds = r.data ?? []) });
-    this.cicdApi.listSonarAssociations(pid).subscribe({ next: (r) => (this.sonarAssociations = r.data ?? []) });
-    this.cicdApi.listSonarAnalyses(pid).subscribe({ next: (r) => (this.sonarAnalyses = r.data ?? []) });
-    this.cicdApi.listImageRepositories(pid).subscribe({ next: (r) => (this.imageRepos = r.data ?? []) });
-    this.cicdApi.listImages(pid).subscribe({ next: (r) => (this.images = r.data ?? []) });
-    this.cicdApi.listEnvironments(pid).subscribe({ next: (r) => (this.environments = r.data ?? []) });
-    this.cicdApi.listDeployments(pid).subscribe({ next: (r) => (this.deployments = r.data ?? []) });
-    this.cicdApi.listReleases(pid).subscribe({ next: (r) => (this.releases = r.data ?? []) });
-    this.cicdApi.listRollbacks(pid).subscribe({ next: (r) => (this.rollbacks = r.data ?? []) });
+    this.cicdApi.listPipelines(pid).subscribe({
+      next: r => {
+        if (!current()) return;
+        if (!r.success || !r.data) return failed();
+        this.pipelines = r.data;
+      }, error: failed
+    });
+    this.cicdApi.listBuilds(pid).subscribe({
+      next: r => {
+        if (!current()) return;
+        if (!r.success || !r.data) return failed();
+        this.builds = r.data;
+      }, error: failed
+    });
+    this.qualityState = 'loading';
+    this.sonarAssociations = [];
+    this.imageRepos = [];
+    forkJoin({
+      associations: this.cicdApi.listSonarAssociations(pid),
+      analyses: this.cicdApi.listSonarAnalyses(pid),
+      repos: this.cicdApi.listImageRepositories(pid),
+      images: this.cicdApi.listImages(pid)
+    }).subscribe({
+      next: data => {
+        if (request !== this.refreshId || pid !== this.selectedProjectId) return;
+        if (Object.values(data).some(result => !result.success || !result.data)) {
+          this.qualityState = 'error';
+          return;
+        }
+        this.sonarAssociations = data.associations.data ?? [];
+        this.sonarAnalyses = data.analyses.data ?? [];
+        this.imageRepos = data.repos.data ?? [];
+        this.images = data.images.data ?? [];
+        this.qualityState = 'ready';
+      },
+      error: () => { if (request === this.refreshId) this.qualityState = 'error'; }
+    });
+    this.cicdApi.listEnvironments(pid).subscribe({
+      next: r => {
+        if (!current()) return;
+        if (!r.success || !r.data) return failed();
+        this.environments = r.data;
+      }, error: failed
+    });
+    this.cicdApi.listDeployments(pid).subscribe({
+      next: r => {
+        if (!current()) return;
+        if (!r.success || !r.data) return failed();
+        this.deployments = r.data;
+      }, error: failed
+    });
+    this.cicdApi.listReleases(pid).subscribe({
+      next: r => {
+        if (!current()) return;
+        if (!r.success || !r.data) return failed();
+        this.releases = r.data;
+      }, error: failed
+    });
+    this.cicdApi.listRollbacks(pid).subscribe({
+      next: r => {
+        if (!current()) return;
+        if (!r.success || !r.data) return failed();
+        this.rollbacks = r.data;
+      }, error: failed
+    });
   }
 
   registerConnection(): void {

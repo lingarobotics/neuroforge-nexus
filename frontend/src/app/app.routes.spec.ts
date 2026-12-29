@@ -43,6 +43,15 @@ describe('CI/CD callback routing', () => {
     api.post.and.returnValue(NEVER);
   });
 
+  it('routes project readers to M3 history and keeps Engine management hidden', async () => {
+    const harness = await configureRouter(['DEVELOPER']);
+    await harness.navigateByUrl('/code-analysis');
+    expect(harness.routeNativeElement?.textContent).toContain('Code Analysis');
+    await harness.navigateByUrl('/containers');
+    expect(harness.routeNativeElement?.textContent).toContain('Container Management');
+    expect(harness.routeNativeElement?.textContent).not.toContain('Register a secure Engine');
+  });
+
   afterEach(() => sessionStorage.removeItem(POST_LOGIN_REDIRECT_KEY));
 
   it('preserves the callback at login and resumes it once after authentication', async () => {
