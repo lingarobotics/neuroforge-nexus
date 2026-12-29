@@ -25,6 +25,7 @@ import org.springframework.web.client.RestClient;
  */
 @Component
 public class JenkinsApiClient {
+    public static final String ANALYSIS_JOB = "NeuroForge-Code-Analysis";
     private static final Pattern QUEUE_ID_PATTERN = Pattern.compile("/queue/item/(\\d+)/?");
 
     private final OutboundConnectionGuard outboundGuard;
@@ -139,7 +140,7 @@ public class JenkinsApiClient {
     public Map<String, Object> getBuildStatus(ProviderConnection conn, String jobPath, int buildNumber) {
         String encodedPath = toJenkinsJobUriPath(jobPath);
         return authorizedClient(conn).get()
-                .uri(encodedPath + "/{buildNumber}/api/json?tree=number,result,building,timestamp,duration,url", buildNumber)
+                .uri(encodedPath + "/{buildNumber}/api/json?tree=number,result,building,timestamp,duration,url,queueId", buildNumber)
                 .headers(h -> applyAuth(h, conn))
                 .retrieve()
                 .body(new ParameterizedTypeReference<>() {});
@@ -179,8 +180,37 @@ public class JenkinsApiClient {
         return body;
     }
 
+    public static final class ArtifactHttpException extends RuntimeException {
+        public final int status;
+
+        public ArtifactHttpException(int status) {
+            super("Jenkins artifact HTTP " + status);
+            this.status = status;
+        }
+
+        public boolean permanent() {
+            return (status >= 300 && status < 400) || switch (status) {
+                case 400, 401, 403, 404, 405, 410 -> true;
+                default -> false;
+            };
+        }
+    }
+
+    public byte[] executionArtifact(ProviderConnection conn, String job, int number, String kind) {
+        // Jenkinsfile.analysis archives the scanner evidence under backend/.
+        String file = ANALYSIS_JOB.equals(job) && "sonar".equals(kind) ? "backend/{file}" : "{file}";
+        return authorizedClient(conn).get().uri(toJenkinsJobUriPath(job) + "/{number}/artifact/" + file, number, kind + ".json")
+                .headers(h -> applyAuth(h, conn)).exchange((request, response) -> {
+                    int status = response.getStatusCode().value();
+                    if (status != 200) throw new ArtifactHttpException(status);
+                    byte[] bytes = response.getBody().readNBytes(8193);
+                    if (bytes.length > 8192) throw new IllegalArgumentException("Evidence too large");
+                    return bytes;
+                });
+    }
+
     private RestClient authorizedClient(ProviderConnection conn) {
-        return outboundGuard.buildSecureRestClient(conn.baseUrl, conn.hostApproved);
+        return outboundGuard.buildSecureRestClient(conn.baseUrl, conn.privateHost && conn.hostApproved);
     }
 
     private void applyAuth(org.springframework.http.HttpHeaders headers, ProviderConnection conn) {

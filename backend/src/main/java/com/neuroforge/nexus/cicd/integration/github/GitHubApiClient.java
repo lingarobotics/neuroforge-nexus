@@ -224,6 +224,49 @@ public class GitHubApiClient {
                 .toBodilessEntity();
     }
 
+    public String branchRevision(String base, String token, String owner, String repo, String branch) {
+        var response = client(base).get().uri("/repos/{owner}/{repo}/commits/{branch}", owner, repo, branch)
+                .headers(h -> h.setBearerAuth(token)).retrieve().body(Map.class);
+        if (response == null || !(response.get("sha") instanceof String sha) || !sha.matches("[0-9a-f]{40}")) {
+            throw new IllegalStateException("Cannot resolve revision");
+        }
+        return sha;
+    }
+
+    public byte[] executionArtifact(String base, String token, String fullName, long run, int attempt, String kind) {
+        String name = "nexus-" + kind + "-" + attempt;
+        String path = "/repos/" + fullName + "/actions";
+        var list = client(base).get().uri(path + "/runs/{run}/artifacts?name={name}&per_page=2", run, name)
+                .headers(h -> h.setBearerAuth(token)).retrieve().body(tools.jackson.databind.JsonNode.class);
+        if (list == null || list.path("total_count").asInt() != 1) throw new IllegalStateException("Missing unique artifact");
+        var artifact = list.path("artifacts").path(0);
+        if (!name.equals(artifact.path("name").asString()) || artifact.path("id").asLong() <= 0
+                || artifact.path("workflow_run").path("id").asLong() != run || artifact.path("size_in_bytes").asLong() > 65536) {
+            throw new IllegalArgumentException("Unexpected artifact identity");
+        }
+        var link = client(base).get().uri(path + "/artifacts/{id}/zip", artifact.path("id").asLong())
+                .headers(h -> h.setBearerAuth(token)).retrieve().toBodilessEntity();
+        var url = link.getHeaders().getLocation();
+        if (link.getStatusCode().value() != 302 || url == null || !"https".equals(url.getScheme())
+                || url.getHost() == null || url.getUserInfo() != null || url.getPort() != -1
+                || !(url.getHost().endsWith(".blob.core.windows.net") || url.getHost().endsWith(".actions.githubusercontent.com"))) {
+            throw new IllegalArgumentException("Unexpected artifact download origin");
+        }
+        // Fetch the provider's signed object with a fresh client and no installation credentials.
+        return client("https://" + url.getHost()).get().uri(url).exchange((request, response) -> {
+            if (response.getStatusCode().value() != 200) throw new IllegalStateException("Download unavailable");
+            byte[] archive = response.getBody().readNBytes(65537);
+            if (archive.length > 65536) throw new IllegalArgumentException("Artifact too large");
+            try (var zip = new java.util.zip.ZipInputStream(new java.io.ByteArrayInputStream(archive))) {
+                var entry = zip.getNextEntry();
+                if (entry == null || !(kind + ".json").equals(entry.getName())) throw new IllegalArgumentException("Unexpected file");
+                byte[] bytes = zip.readNBytes(8193);
+                if (bytes.length > 8192 || zip.getNextEntry() != null) throw new IllegalArgumentException("Invalid evidence");
+                return bytes;
+            }
+        });
+    }
+
     private RestClient client(String apiBaseUrl) {
         String effective = (apiBaseUrl == null || apiBaseUrl.isBlank())
                 ? properties.getGithubApiBaseUrl()

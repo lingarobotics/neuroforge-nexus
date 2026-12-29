@@ -1,0 +1,54 @@
+// Configure this trusted SCM job as NeuroForge-Code-Analysis, on the approved branch.
+pipeline {
+    agent { label 'neuroforge-m2' }
+    options { skipDefaultCheckout(true); timeout(time: 45, unit: 'MINUTES') }
+    parameters {
+        string(name: 'NEUROFORGE_CORRELATION_UUID', defaultValue: '')
+        string(name: 'REVISION', defaultValue: '')
+    }
+    stages {
+        stage('Check revision') {
+            steps {
+                checkout scm
+                sh '''
+                    set +x
+                    test "$(git rev-parse HEAD)" = "$REVISION"
+                    node -e 'if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(process.env.NEUROFORGE_CORRELATION_UUID)) process.exit(1)'
+                '''
+            }
+        }
+        stage('Analysis inputs') {
+            steps { sh 'mvn -B -ntp -f backend/pom.xml clean test org.jacoco:jacoco-maven-plugin:0.8.16:report' }
+        }
+        stage('Submit and archive') {
+            steps {
+                dir('backend') {
+                    withCredentials([string(credentialsId: 'sonarqube-token', variable: 'SONAR_TOKEN')]) {
+                        sh '''
+                            set +x
+                            test -n "$SONAR_HOST_URL" && test -n "$SONAR_PROJECT_KEY" || exit 1
+                            mvn -B -ntp org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar -Dsonar.host.url="$SONAR_HOST_URL" -Dsonar.projectKey="$SONAR_PROJECT_KEY"
+                        '''
+                    }
+                    sh '''
+                        set +x
+                        export SCM_URL="$(git remote get-url origin)"
+                        node <<'NODE'
+const fs = require('fs'), env = process.env;
+const repo = env.SCM_URL.match(/^(?:https:[/][/]github[.]com[/]|ssh:[/][/]git@github[.]com[/]|git@github[.]com:)([a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*[/](?![.]+(?:[.]git)?$|[.]git$)[a-zA-Z0-9_.-]+)$/);
+if (!repo) throw Error('Unrecognized repository');
+const data = Object.fromEntries(fs.readFileSync('target/sonar/report-task.txt','utf8').trim().split(String.fromCharCode(10)).map(l => l.trim().split('=')));
+if (!data.ceTaskId || !data.serverUrl || !data.projectKey) throw Error('Incomplete scanner evidence');
+const body = JSON.stringify({provider:'JENKINS', correlation:env.NEUROFORGE_CORRELATION_UUID,
+ repository:repo[1].replace(/[.]git$/, ''), revision:env.REVISION, execution:env.BUILD_NUMBER,
+ attempt:'1', task:data.ceTaskId, server:data.serverUrl, key:data.projectKey});
+if (Buffer.byteLength(body)>8192) throw Error('Evidence too large');
+fs.writeFileSync('sonar.json',body);
+NODE
+                    '''
+                    archiveArtifacts artifacts: 'sonar.json', allowEmptyArchive: false
+                }
+            }
+        }
+    }
+}

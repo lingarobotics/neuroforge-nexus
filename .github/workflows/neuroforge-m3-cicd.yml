@@ -136,6 +136,28 @@ jobs:
             -Dsonar.host.url="$SONAR_HOST_URL" \
             -Dsonar.projectKey="$SONAR_PROJECT_KEY"
 
+      - name: Archive scanner submission
+        if: ${{ vars.SONAR_HOST_URL != '' }}
+        working-directory: backend
+        run: |
+          set -eu
+          task=$(sed -n 's/^ceTaskId=//p' target/sonar/report-task.txt)
+          key=$(sed -n 's/^projectKey=//p' target/sonar/report-task.txt)
+          server=$(sed -n 's/^serverUrl=//p' target/sonar/report-task.txt)
+          test -n "$task" && test -n "$key" && test -n "$server" || exit 1
+          jq -n --arg correlation "$NEUROFORGE_CORRELATION_UUID" --arg repository "$GITHUB_REPOSITORY" \
+            --arg revision "$GITHUB_SHA" --arg execution "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg task "$task" --arg server "$server" --arg key "$key" \
+            '{provider:"GITHUB_ACTIONS", $correlation,$repository,$revision,$execution,$attempt,$task,$server,$key}' > sonar.json
+          test "$(wc -c < sonar.json)" -le 8192
+      - uses: actions/upload-artifact@v4
+        if: ${{ vars.SONAR_HOST_URL != '' }}
+        with:
+          name: nexus-sonar-${{ github.run_attempt }}
+          path: backend/sonar.json
+          if-no-files-found: error
+          retention-days: 7
+
       - name: Upload backend package
         uses: actions/upload-artifact@v4
         with:
@@ -176,6 +198,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Build and push OCI container image
+        id: published
         uses: docker/build-push-action@v6
         with:
           context: ./backend
@@ -188,6 +211,24 @@ jobs:
             org.opencontainers.image.title=NeuroForge Nexus
             org.neuroforge.correlation_uuid=${{ env.NEUROFORGE_CORRELATION_UUID }}
             org.neuroforge.target_environment=${{ env.NEUROFORGE_TARGET_ENVIRONMENT }}
+
+      - name: Record immutable publication output
+        env:
+          DIGEST: ${{ steps.published.outputs.digest }}
+          IMAGE: ${{ vars.OCI_IMAGE_REPOSITORY }}
+        run: |
+          [[ "$DIGEST" =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+          jq -n --arg correlation "$NEUROFORGE_CORRELATION_UUID" --arg repository "$GITHUB_REPOSITORY" \
+            --arg revision "$GITHUB_SHA" --arg execution "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg digest "$DIGEST" --arg image "$IMAGE" \
+            '{provider:"GITHUB_ACTIONS", outcome:"PUBLISHED", $correlation,$repository,$revision,$execution,$attempt,$digest,$image}' > oci.json
+          test "$(wc -c < oci.json)" -le 8192
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexus-oci-${{ github.run_attempt }}
+          path: oci.json
+          if-no-files-found: error
+          retention-days: 7
 
   # ==========================================
   # SUMMARY - Execution context

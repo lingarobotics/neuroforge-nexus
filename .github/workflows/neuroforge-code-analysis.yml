@@ -1,0 +1,68 @@
+name: NeuroForge independent analysis
+run-name: NeuroForge ${{ inputs.neuroforge_correlation_uuid }}
+on:
+  workflow_dispatch:
+    inputs:
+      neuroforge_correlation_uuid:
+        required: true
+        type: string
+      revision:
+        required: true
+        type: string
+permissions:
+  contents: read
+jobs:
+  analysis:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      NEUROFORGE_CORRELATION_UUID: ${{ inputs.neuroforge_correlation_uuid }}
+      REVISION: ${{ inputs.revision }}
+    steps:
+      - name: Validate execution identity
+        run: |
+          [[ "$NEUROFORGE_CORRELATION_UUID" =~ ^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$ ]] || exit 1
+          [[ "$REVISION" =~ ^[0-9a-f]{40}$ && "$REVISION" == "$GITHUB_SHA" ]] || exit 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          fetch-depth: 0
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '25'
+          cache: maven
+          cache-dependency-path: backend/pom.xml
+      - name: Compile, test and produce coverage
+        working-directory: backend
+        run: mvn -B -ntp clean test org.jacoco:jacoco-maven-plugin:0.8.16:report
+      - name: Submit analysis
+        working-directory: backend
+        env:
+          SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+          SONAR_HOST_URL: ${{ vars.SONAR_HOST_URL }}
+          SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+        run: |
+          test -n "$SONAR_TOKEN" && test -n "$SONAR_HOST_URL" && test -n "$SONAR_PROJECT_KEY" || exit 1
+          mvn -B -ntp org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar \
+            -Dsonar.host.url="$SONAR_HOST_URL" -Dsonar.projectKey="$SONAR_PROJECT_KEY"
+      - name: Archive scanner submission
+        working-directory: backend
+        run: |
+          set -eu
+          task=$(sed -n 's/^ceTaskId=//p' target/sonar/report-task.txt)
+          key=$(sed -n 's/^projectKey=//p' target/sonar/report-task.txt)
+          server=$(sed -n 's/^serverUrl=//p' target/sonar/report-task.txt)
+          test -n "$task" && test -n "$key" && test -n "$server" || exit 1
+          jq -n --arg correlation "$NEUROFORGE_CORRELATION_UUID" --arg repository "$GITHUB_REPOSITORY" \
+            --arg revision "$GITHUB_SHA" --arg execution "$GITHUB_RUN_ID" --arg attempt "$GITHUB_RUN_ATTEMPT" \
+            --arg task "$task" --arg server "$server" --arg key "$key" \
+            '{provider:"GITHUB_ACTIONS", $correlation,$repository,$revision,$execution,$attempt,$task,$server,$key}' > sonar.json
+          test "$(wc -c < sonar.json)" -le 8192
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nexus-sonar-${{ github.run_attempt }}
+          path: backend/sonar.json
+          if-no-files-found: error
+          retention-days: 7
