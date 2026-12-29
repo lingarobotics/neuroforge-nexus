@@ -20,6 +20,7 @@ import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api/v1/containers")
+@PreAuthorize("@accessService.hasRole(authentication, 'ADMIN')")
 public class DockerEngineController {
     private final DockerEngineService service;
     private final AccessService access;
@@ -73,6 +74,11 @@ public class DockerEngineController {
                         request.clientKey()));
     }
 
+    @PostMapping("/engines/{engineId}/approve")
+    public ApiResponse<DockerEngineDto> approve(Authentication authentication, @PathVariable Long engineId) {
+        return response("Docker Engine approved", DockerEngineDto.from(service.approve(activeUser(authentication), engineId)));
+    }
+
     @PostMapping("/engines/{engineId}/health-check")
     public ApiResponse<DockerEngineDto> checkHealth(
             Authentication authentication,
@@ -93,65 +99,26 @@ public class DockerEngineController {
     }
 
     @GetMapping("/engines/{engineId}/containers")
-    public ApiResponse<List<Map<String, Object>>> listContainers(
+    public ApiResponse<List<DockerEngineService.ContainerSummary>> listContainers(
             @PathVariable Long engineId,
             @RequestParam(defaultValue = "true") boolean all) {
         return response("Docker containers", service.listContainers(engineId, all));
     }
 
-    @GetMapping("/engines/{engineId}/containers/{containerId}")
-    public ApiResponse<Map<String, Object>> inspectContainer(
-            @PathVariable Long engineId,
-            @PathVariable String containerId) {
-        return response("Docker container details", service.inspectContainer(engineId, containerId));
-    }
-
-    @PostMapping("/engines/{engineId}/containers/{containerId}/start")
-    @PreAuthorize("@accessService.hasRole(authentication, 'ADMIN')")
-    public ApiResponse<Void> startContainer(
-            Authentication authentication,
-            @PathVariable Long engineId,
-            @PathVariable String containerId) {
-        UserAccount actor = activeUser(authentication);
-        service.startContainer(actor, engineId, containerId);
-        return response("Container started", null);
-    }
-
-    @PostMapping("/engines/{engineId}/containers/{containerId}/stop")
-    @PreAuthorize("@accessService.hasRole(authentication, 'ADMIN')")
-    public ApiResponse<Void> stopContainer(
-            Authentication authentication,
-            @PathVariable Long engineId,
-            @PathVariable String containerId) {
-        UserAccount actor = activeUser(authentication);
-        service.stopContainer(actor, engineId, containerId);
-        return response("Container stopped", null);
-    }
-
-    @GetMapping("/engines/{engineId}/containers/{containerId}/logs")
-    public ApiResponse<Map<String, Object>> getContainerLogs(
-            @PathVariable Long engineId,
-            @PathVariable String containerId,
-            @RequestParam(defaultValue = "200") int tail) {
-        String logs = service.getContainerLogs(engineId, containerId, tail);
-        return response("Container logs", Map.of("containerId", containerId, "logs", logs));
-    }
-
     @GetMapping("/engines/{engineId}/images")
-    public ApiResponse<List<Map<String, Object>>> listImages(@PathVariable Long engineId) {
+    public ApiResponse<List<DockerEngineService.ImageSummary>> listImages(@PathVariable Long engineId) {
         return response("Docker Engine images", service.listImages(engineId));
     }
 
-    @PostMapping("/engines/{engineId}/images/pull")
-    @PreAuthorize("@accessService.hasRole(authentication, 'ADMIN')")
-    public ApiResponse<Void> pullImage(
-            Authentication authentication,
-            @PathVariable Long engineId,
-            @RequestParam @NotBlank String fromImage,
-            @RequestParam(defaultValue = "latest") String tag) {
-        UserAccount actor = activeUser(authentication);
-        service.pullImage(actor, engineId, fromImage, tag);
-        return response("Image pulled", null);
+    @GetMapping({"/engines/{engineId}/containers/{containerId}", "/engines/{engineId}/containers/{containerId}/logs"})
+    public void restrictedInspection() {
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Only summary inventory is supported");
+    }
+
+    @PostMapping({"/engines/{engineId}/containers/{containerId}/start",
+            "/engines/{engineId}/containers/{containerId}/stop", "/engines/{engineId}/images/pull"})
+    public void restrictedOperation() {
+        throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Docker Engine access is read-only");
     }
 
     private UserAccount activeUser(Authentication authentication) {
@@ -165,13 +132,13 @@ public class DockerEngineController {
     }
 
     public record RegisterDockerEngineRequest(
-            @NotBlank String name,
-            @NotBlank String endpointUrl,
+            @NotBlank @jakarta.validation.constraints.Size(max = 150) String name,
+            @NotBlank @jakarta.validation.constraints.Size(max = 500) String endpointUrl,
             ConnectionType connectionType,
             boolean tlsEnabled,
-            String caCert,
-            String clientCert,
-            String clientKey,
+            @jakarta.validation.constraints.Size(max = 65536) String caCert,
+            @jakarta.validation.constraints.Size(max = 65536) String clientCert,
+            @jakarta.validation.constraints.Size(max = 65536) String clientKey,
             boolean privateHost) {
         @Override
         public String toString() {
@@ -180,13 +147,13 @@ public class DockerEngineController {
     }
 
     public record TestDockerEngineRequest(
-            @NotBlank String endpointUrl,
+            @NotBlank @jakarta.validation.constraints.Size(max = 500) String endpointUrl,
             boolean privateHost,
             ConnectionType connectionType,
             boolean tlsEnabled,
-            String caCert,
-            String clientCert,
-            String clientKey) {
+            @jakarta.validation.constraints.Size(max = 65536) String caCert,
+            @jakarta.validation.constraints.Size(max = 65536) String clientCert,
+            @jakarta.validation.constraints.Size(max = 65536) String clientKey) {
         @Override
         public String toString() {
             return "TestDockerEngineRequest[endpointUrl=" + endpointUrl + ", tlsEnabled=" + tlsEnabled + ", certs=[REDACTED]]";
@@ -214,8 +181,9 @@ public class DockerEngineController {
                     c.connectionType.name(),
                     c.tlsEnabled,
                     c.privateHost,
-                    c.hostApproved,
-                    c.status.name(),
+                    c.hostApproved && c.approvedDestination != null,
+                    c.status == com.neuroforge.nexus.cicd.domain.CicdEnums.ConnectionStatus.ACTIVE
+                            && c.approvedDestination == null ? "PENDING_APPROVAL" : c.status.name(),
                     c.lastHealthStatus.name(),
                     c.lastHealthMessage,
                     c.lastHealthCheckedAt,

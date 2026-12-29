@@ -70,52 +70,38 @@ public class DockerEngineClient {
 
     public List<Map<String, Object>> listContainers(DockerEngineConnection conn, boolean all) {
         return client(conn).get()
-                .uri("/containers/json?all={all}", all)
+                .uri("/v1.43/containers/json?all={all}", all)
                 .retrieve()
                 .body(new ParameterizedTypeReference<>() {});
-    }
-
-    public Map<String, Object> inspectContainer(DockerEngineConnection conn, String containerId) {
-        return client(conn).get()
-                .uri("/containers/{id}/json", containerId)
-                .retrieve()
-                .body(new ParameterizedTypeReference<>() {});
-    }
-
-    public void startContainer(DockerEngineConnection conn, String containerId) {
-        client(conn).post()
-                .uri("/containers/{id}/start", containerId)
-                .retrieve()
-                .toBodilessEntity();
-    }
-
-    public void stopContainer(DockerEngineConnection conn, String containerId) {
-        client(conn).post()
-                .uri("/containers/{id}/stop", containerId)
-                .retrieve()
-                .toBodilessEntity();
-    }
-
-    public String getContainerLogs(DockerEngineConnection conn, String containerId, int tail) {
-        String body = client(conn).get()
-                .uri("/containers/{id}/logs?stdout=true&stderr=true&tail={tail}", containerId, tail)
-                .retrieve()
-                .body(String.class);
-        return body != null ? body : "";
     }
 
     public List<Map<String, Object>> listImages(DockerEngineConnection conn) {
         return client(conn).get()
-                .uri("/images/json")
+                .uri("/v1.43/images/json")
                 .retrieve()
                 .body(new ParameterizedTypeReference<>() {});
     }
 
-    public void pullImage(DockerEngineConnection conn, String fromImage, String tag) {
-        client(conn).post()
-                .uri("/images/create?fromImage={fromImage}&tag={tag}", fromImage, tag != null ? tag : "latest")
-                .retrieve()
-                .toBodilessEntity();
+    public void validateStored(DockerEngineConnection conn) {
+        validateTlsMaterial(conn.endpointUrl, conn.connectionType, conn.tlsEnabled,
+                decryptSafe(conn.encryptedCaCert), decryptSafe(conn.encryptedClientCert),
+                decryptSafe(conn.encryptedClientKey));
+    }
+
+    static String compatibleVersion(Map<String, Object> version) {
+        if (version == null || !(version.get("Version") instanceof String value) || value.isBlank()
+                || !value.matches("[a-zA-Z0-9.+_-]{1,100}")
+                || minor(version.get("ApiVersion")) < 43 || minor(version.get("MinAPIVersion")) > 43) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Engine must support API 1.43");
+        }
+        return value;
+    }
+
+    private static int minor(Object version) {
+        if (!(version instanceof String v) || !v.matches("1[.][0-9]{1,3}")) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Invalid Docker API version");
+        }
+        return Integer.parseInt(v.substring(2));
     }
 
     private RestClient client(DockerEngineConnection conn) {
@@ -124,7 +110,8 @@ public class DockerEngineClient {
         String clientKeyPem = decryptSafe(conn.encryptedClientKey);
         SSLContext sslContext = resolveSslContextFromPlaintext(
                 conn.endpointUrl, conn.connectionType, conn.tlsEnabled, caPem, clientCertPem, clientKeyPem);
-        return outboundGuard.buildSecureRestClient(conn.endpointUrl, conn.hostApproved, sslContext);
+        return outboundGuard.pinnedClient(URI.create(conn.endpointUrl), conn.hostApproved, sslContext,
+                conn.approvedDestination);
     }
 
     private String decryptSafe(String encrypted) {

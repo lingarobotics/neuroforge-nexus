@@ -63,7 +63,7 @@ public class DockerEngineService {
         if (connections.findByName(name.trim()).isPresent()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "A Docker Engine connection with this name already exists");
         }
-        URI validated = outboundGuard.validateDestination(endpointUrl, privateHost);
+        URI validated = secureEndpoint(endpointUrl, connectionType, tlsEnabled);
         ConnectionType effectiveType = connectionType != null ? connectionType : ConnectionType.REMOTE_TLS;
         engineClient.validateTlsMaterial(
                 validated.toString(), effectiveType, tlsEnabled, caCert, clientCert, clientKey);
@@ -77,13 +77,9 @@ public class DockerEngineService {
         conn.encryptedClientCert = encryption.encrypt(clientCert);
         conn.encryptedClientKey = encryption.encrypt(clientKey);
         conn.privateHost = privateHost || outboundGuard.isPrivateOrRestrictedDestination(validated.getHost());
-        conn.hostApproved = !conn.privateHost;
-        conn.status = conn.privateHost ? ConnectionStatus.PENDING_APPROVAL : ConnectionStatus.ACTIVE;
+        conn.hostApproved = false;
+        conn.status = ConnectionStatus.PENDING_APPROVAL;
         conn.createdBy = actor;
-        if (!conn.privateHost) {
-            conn.hostApprovedBy = actor;
-            conn.hostApprovedAt = LocalDateTime.now();
-        }
         conn = connections.save(conn);
         audit.record("DOCKER_ENGINE_REGISTERED", actor, "DOCKER_ENGINE", conn.id.toString(),
                 Map.of("connectionType", conn.connectionType.name(), "status", conn.status.name()));
@@ -100,14 +96,14 @@ public class DockerEngineService {
             String clientCert,
             String clientKey) {
         access.requireAdmin(actor, "test Docker Engine connections");
-        URI validated = outboundGuard.validateDestination(endpointUrl, privateHost);
-        if (outboundGuard.isPrivateOrRestrictedDestination(validated.getHost()) && !privateHost) {
+        URI validated = secureEndpoint(endpointUrl, connectionType, tlsEnabled);
+        if (privateHost || outboundGuard.isPrivateOrRestrictedDestination(validated.getHost())) {
             return Map.of("healthy", false, "message", "Private/internal host requires explicit privateHost approval");
         }
         try {
             Map<String, Object> version = engineClient.testEndpoint(
-                    validated.toString(), privateHost, connectionType, tlsEnabled, caCert, clientCert, clientKey);
-            String ver = version != null ? String.valueOf(version.getOrDefault("Version", "unknown")) : "unknown";
+                    validated.toString(), false, connectionType, tlsEnabled, caCert, clientCert, clientKey);
+            String ver = DockerEngineClient.compatibleVersion(version);
             return Map.of("healthy", true, "message", "Docker Engine reachable", "version", ver);
         } catch (ResponseStatusException ex) {
             return Map.of("healthy", false, "message", ex.getReason() != null ? ex.getReason() : "TLS validation failed");
@@ -116,15 +112,46 @@ public class DockerEngineService {
         }
     }
 
+    private URI secureEndpoint(String url, ConnectionType type, boolean tls) {
+        URI uri = outboundGuard.validateDestination(url, true).normalize();
+        if (!tls || type != ConnectionType.REMOTE_TLS || !"https".equalsIgnoreCase(uri.getScheme())
+                || !(uri.getPath().isEmpty() || uri.getPath().equals("/"))) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Use a remote HTTPS Engine origin with mTLS");
+        }
+        outboundGuard.destinationIdentity(uri);
+        return uri;
+    }
+
+    @Transactional
+    public DockerEngineConnection approve(UserAccount actor, Long id) {
+        access.requireAdmin(actor, "approve Docker Engine connections");
+        if (actor.employmentStatus != com.neuroforge.nexus.domain.EmploymentStatus.ACTIVE) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Active administrator required");
+        }
+        DockerEngineConnection conn = getRequired(id);
+        boolean legacy = conn.status == ConnectionStatus.ACTIVE && conn.approvedDestination == null;
+        if (!legacy && conn.status != ConnectionStatus.PENDING_APPROVAL) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Only pending engines can be approved");
+        }
+        URI uri = secureEndpoint(conn.endpointUrl, conn.connectionType, conn.tlsEnabled);
+        engineClient.validateStored(conn);
+        conn.approvedDestination = outboundGuard.destinationIdentity(uri);
+        conn.hostApproved = true;
+        conn.hostApprovedBy = actor;
+        conn.hostApprovedAt = LocalDateTime.now();
+        conn.status = ConnectionStatus.ACTIVE;
+        audit.record("DOCKER_ENGINE_APPROVED", actor, "DOCKER_ENGINE", id.toString(),
+                Map.of("privateHost", conn.privateHost));
+        return connections.save(conn);
+    }
+
     @Transactional
     public DockerEngineConnection checkHealth(UserAccount actor, Long connectionId) {
-        DockerEngineConnection conn = getRequired(connectionId);
-        if (conn.privateHost && !conn.hostApproved) {
-            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Cannot probe private host before admin approval");
-        }
+        access.requireAdmin(actor, "test Docker Engine connections");
+        DockerEngineConnection conn = getRequiredActive(connectionId);
         try {
             Map<String, Object> version = engineClient.getVersion(conn);
-            conn.engineVersion = version != null ? String.valueOf(version.getOrDefault("Version", "")) : null;
+            conn.engineVersion = DockerEngineClient.compatibleVersion(version);
             conn.lastHealthStatus = HealthStatus.HEALTHY;
             conn.lastHealthMessage = "Docker Engine reachable";
         } catch (Exception ex) {
@@ -140,60 +167,52 @@ public class DockerEngineService {
         access.requireAdmin(actor, "revoke Docker Engine connections");
         DockerEngineConnection conn = getRequired(connectionId);
         conn.status = ConnectionStatus.REVOKED;
+        conn.hostApproved = false;
+        conn.approvedDestination = null;
+        conn.encryptedCaCert = conn.encryptedClientCert = conn.encryptedClientKey = null;
         conn = connections.save(conn);
         audit.record("DOCKER_ENGINE_REVOKED", actor, "DOCKER_ENGINE", conn.id.toString(), Map.of());
         return conn;
     }
 
-    public List<Map<String, Object>> listContainers(Long connectionId, boolean all) {
-        DockerEngineConnection conn = getRequiredActive(connectionId);
-        return engineClient.listContainers(conn, all);
+    public record ContainerSummary(String id, String image, String state) {}
+    public record ImageSummary(String id, List<String> tags, List<String> repoDigests, Long size, Long created) {}
+
+    static ImageSummary image(Map<String, Object> raw) {
+        return new ImageSummary((String) raw.get("Id"), strings(raw.get("RepoTags")), strings(raw.get("RepoDigests")),
+                raw.get("Size") instanceof Number n ? n.longValue() : null,
+                raw.get("Created") instanceof Number n ? n.longValue() : null);
     }
 
-    public Map<String, Object> inspectContainer(Long connectionId, String containerId) {
-        DockerEngineConnection conn = getRequiredActive(connectionId);
-        return engineClient.inspectContainer(conn, containerId);
+    private static List<String> strings(Object value) {
+        return value instanceof List<?> list ? list.stream().filter(String.class::isInstance)
+                .map(String.class::cast).limit(100).toList() : List.of();
     }
 
-    public void startContainer(UserAccount actor, Long connectionId, String containerId) {
-        access.requireAdmin(actor, "start Docker containers");
-        DockerEngineConnection conn = getRequiredActive(connectionId);
-        engineClient.startContainer(conn, containerId);
-        audit.record("DOCKER_CONTAINER_STARTED", actor, "DOCKER_CONTAINER", containerId, Map.of("engineId", connectionId));
+    @Transactional
+    public List<ContainerSummary> listContainers(Long id, boolean all) {
+        var conn = getRequiredActive(id);
+        DockerEngineClient.compatibleVersion(engineClient.getVersion(conn));
+        return engineClient.listContainers(conn, all).stream().map(c -> new ContainerSummary(
+                (String) c.get("Id"), (String) c.get("Image"), (String) c.get("State"))).toList();
     }
 
-    public void stopContainer(UserAccount actor, Long connectionId, String containerId) {
-        access.requireAdmin(actor, "stop Docker containers");
-        DockerEngineConnection conn = getRequiredActive(connectionId);
-        engineClient.stopContainer(conn, containerId);
-        audit.record("DOCKER_CONTAINER_STOPPED", actor, "DOCKER_CONTAINER", containerId, Map.of("engineId", connectionId));
-    }
-
-    public String getContainerLogs(Long connectionId, String containerId, int tail) {
-        DockerEngineConnection conn = getRequiredActive(connectionId);
-        return engineClient.getContainerLogs(conn, containerId, tail);
-    }
-
-    public List<Map<String, Object>> listImages(Long connectionId) {
-        DockerEngineConnection conn = getRequiredActive(connectionId);
-        return engineClient.listImages(conn);
-    }
-
-    public void pullImage(UserAccount actor, Long connectionId, String fromImage, String tag) {
-        access.requireAdmin(actor, "pull Docker images");
-        DockerEngineConnection conn = getRequiredActive(connectionId);
-        engineClient.pullImage(conn, fromImage, tag);
-        audit.record("DOCKER_IMAGE_PULLED", actor, "DOCKER_IMAGE", fromImage, Map.of("engineId", connectionId));
+    @Transactional
+    public List<ImageSummary> listImages(Long id) {
+        var conn = getRequiredActive(id);
+        DockerEngineClient.compatibleVersion(engineClient.getVersion(conn));
+        return engineClient.listImages(conn).stream().map(DockerEngineService::image).toList();
     }
 
     private DockerEngineConnection getRequired(Long id) {
-        return connections.findById(id)
+        return connections.lockById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Docker Engine connection not found"));
     }
 
     private DockerEngineConnection getRequiredActive(Long id) {
         DockerEngineConnection conn = getRequired(id);
-        if (conn.status != ConnectionStatus.ACTIVE) {
+        if (conn.status != ConnectionStatus.ACTIVE || !conn.hostApproved || conn.approvedDestination == null
+                || !conn.tlsEnabled || conn.connectionType != ConnectionType.REMOTE_TLS) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Docker Engine connection is not ACTIVE");
         }
         return conn;
