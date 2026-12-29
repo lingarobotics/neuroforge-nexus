@@ -30,6 +30,8 @@ public class CodeAnalysisRun {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     public Long id;
 
+    public Long executionAttemptId;
+
     @ManyToOne(optional = false)
     @JoinColumn(name = "project_id", nullable = false)
     public Project project;

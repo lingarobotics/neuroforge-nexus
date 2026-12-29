@@ -28,6 +28,8 @@ public class ContainerImage {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     public Long id;
 
+    public LocalDateTime manifestVerifiedAt;
+
     @ManyToOne(optional = false)
     @JoinColumn(name = "image_repository_id", nullable = false)
     public ContainerImageRepository imageRepository;

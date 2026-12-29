@@ -27,6 +27,8 @@ public class SonarQubeAnalysis {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     public Long id;
 
+    public Long evidenceServerId;
+
     @ManyToOne(optional = false)
     @JoinColumn(name = "association_id", nullable = false)
     public SonarQubeProjectAssociation association;

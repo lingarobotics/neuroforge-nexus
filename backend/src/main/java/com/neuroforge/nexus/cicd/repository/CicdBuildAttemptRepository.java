@@ -13,6 +13,13 @@ import org.springframework.data.jpa.repository.Lock;
 import org.springframework.data.jpa.repository.Query;
 
 public interface CicdBuildAttemptRepository extends JpaRepository<CicdBuildAttempt, Long> {
+    @Query("select a.id from CicdBuildAttempt a where a.evidenceUntil is not null order by a.id")
+    List<Long> pendingEvidence();
+
+    @Lock(LockModeType.PESSIMISTIC_WRITE)
+    @Query("select a.id from CicdBuildAttempt a where a.id=:id and a.evidenceUntil is not null")
+    Optional<Long> lockEvidence(Long id);
+
     List<CicdBuildAttempt> findAllByBuildIdOrderByAttemptNumberDesc(Long buildId);
     List<CicdBuildAttempt> findAllByPipelineIdOrderByIdDesc(Long pipelineId);
     Optional<CicdBuildAttempt> findByCorrelationUuid(String correlationUuid);

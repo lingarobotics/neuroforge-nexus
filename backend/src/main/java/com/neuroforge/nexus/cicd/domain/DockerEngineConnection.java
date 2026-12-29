@@ -28,6 +28,8 @@ public class DockerEngineConnection {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     public Long id;
 
+    public String approvedDestination;
+
     @Column(nullable = false, unique = true, length = 150)
     public String name;
 

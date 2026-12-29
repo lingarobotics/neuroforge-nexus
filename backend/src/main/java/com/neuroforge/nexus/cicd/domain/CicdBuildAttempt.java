@@ -31,6 +31,12 @@ public class CicdBuildAttempt {
     @GeneratedValue(strategy = GenerationType.IDENTITY)
     public Long id;
 
+    @JdbcTypeCode(SqlTypes.JSON)
+    public Map<String, Object> evidenceContext;
+    public LocalDateTime evidenceUntil;
+    public boolean sonarEvidenceClosed;
+    public boolean ociEvidenceClosed;
+
     @ManyToOne(optional = false)
     @JoinColumn(name = "build_id", nullable = false)
     public CicdBuild build;
