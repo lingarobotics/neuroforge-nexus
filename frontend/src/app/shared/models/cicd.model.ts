@@ -164,7 +164,9 @@ export interface SonarAnalysisDto {
   id: number;
   associationId: number;
   sonarProjectKey: string;
-  buildAttemptId: number;
+  buildAttemptId: number | null;
+  triggerSource: 'CICD_BUILD' | 'STANDALONE';
+  codeAnalysisRunId: number | null;
   ceTaskId?: string | null;
   analysisId?: string | null;
   lifecycleStatus: string;
@@ -294,4 +296,10 @@ export interface DashboardSummary {
   environmentDeploymentCounts: Record<string, number>;
   releasesCount: number;
   rollbacksCount: number;
+}
+
+export function isAnalysisPipeline(p: PipelineDto): boolean {
+  return p.executionProvider === 'JENKINS'
+    ? p.workflowOrJobIdentifier === 'NeuroForge-Code-Analysis'
+    : p.workflowOrJobIdentifier?.replace(/^\.github\/workflows\//, '') === 'neuroforge-code-analysis.yml';
 }

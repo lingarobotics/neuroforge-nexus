@@ -72,6 +72,20 @@ export class CicdApiService {
     return this.api.post<ProviderConnectionDto>(`/cicd/connections/${connectionId}/health-check`, {});
   }
 
+  testConnection(body: {providerType: ProviderType; baseUrl: string; authType: string;
+      usernameOrAppId?: string; secretCredential: string; privateHost: boolean}) {
+    return this.api.post<{healthy: boolean; message: string}>('/cicd/connections/test', body);
+  }
+
+  rotateSecret(id: number, secretCredential: string) {
+    return this.api.post<ProviderConnectionDto>(`/cicd/connections/${id}/rotate-secret`, { secretCredential });
+  }
+
+  publications(projectId: number) {
+    return this.api.get<import('../../shared/models/docker-engine.model').Publication[]>(
+      `/cicd/projects/${projectId}/docker/publications`);
+  }
+
   // GitHub App
   listGitHubInstallations(): Observable<ApiResponse<GitHubInstallationDto[]>> {
     return this.api.get<GitHubInstallationDto[]>('/cicd/github/installations');
