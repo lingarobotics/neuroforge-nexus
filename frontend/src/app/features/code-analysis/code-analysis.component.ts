@@ -1,301 +1,143 @@
-import { CommonModule } from '@angular/common';
-import { HttpClient } from '@angular/common/http';
-import { Component, OnInit, inject } from '@angular/core';
+import { Component, DestroyRef, inject, OnInit } from '@angular/core';
+import { DatePipe } from '@angular/common';
 import { FormsModule } from '@angular/forms';
-
-type CodeAnalysisTab = 'overview' | 'connections' | 'run' | 'history' | 'metrics';
+import { ActivatedRoute, RouterLink } from '@angular/router';
+import { forkJoin, timer } from 'rxjs';
+import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
+import { AuthStateService } from '../../core/auth/auth-state.service';
+import { CicdApiService } from '../../core/services/cicd-api.service';
+import { CodeAnalysisApiService } from '../../core/services/code-analysis-api.service';
+import { Milestone2ApiService } from '../../core/services/milestone2-api.service';
+import { AnalysisRun } from '../../shared/models/code-analysis.model';
+import { ProjectDto } from '../../shared/models/auth.model';
+import { ProviderConnectionDto, RepositoryIntegrationDto, SonarAnalysisDto, SonarAssociationDto, PipelineDto, isAnalysisPipeline } from '../../shared/models/cicd.model';
+import { ProviderSettingsComponent } from '../cicd/provider-settings.component';
+import { AnalysisReportComponent } from './analysis-report.component';
 
 @Component({
-  selector: 'app-code-analysis',
-  standalone: true,
-  imports: [CommonModule, FormsModule],
-  template: `
-    <div class="page-shell">
-      <header class="page-header">
-        <div>
-          <h1>Code Analysis</h1>
-          <p class="subtitle">Standalone SonarQube server connections, independent scanner runs, quality gates, and code metrics.</p>
-        </div>
-      </header>
-
-      @if (errorMessage) {
-        <div class="alert alert-error">{{ errorMessage }}</div>
-      }
-      @if (statusMessage) {
-        <div class="alert alert-success">{{ statusMessage }}</div>
-      }
-
-      <nav class="tab-bar">
-        <button type="button" class="tab-btn" [class.active]="activeTab === 'overview'" (click)="activeTab = 'overview'">Overview</button>
-        <button type="button" class="tab-btn" [class.active]="activeTab === 'connections'" (click)="activeTab = 'connections'">SonarQube Connections</button>
-        <button type="button" class="tab-btn" [class.active]="activeTab === 'run'" (click)="activeTab = 'run'">Run Analysis</button>
-        <button type="button" class="tab-btn" [class.active]="activeTab === 'history'" (click)="activeTab = 'history'">Analysis History</button>
-        <button type="button" class="tab-btn" [class.active]="activeTab === 'metrics'" (click)="activeTab = 'metrics'">Quality Gates &amp; Metrics</button>
-      </nav>
-
-      @if (activeTab === 'overview') {
-        <section class="card-grid">
-          <div class="card">
-            <h3>SonarQube Servers</h3>
-            <p class="metric">{{ connections.length }}</p>
-          </div>
-          <div class="card">
-            <h3>Standalone Runs</h3>
-            <p class="metric">{{ runs.length }}</p>
-          </div>
-          <div class="card">
-            <h3>Project Associations</h3>
-            <p class="metric">{{ associations.length }}</p>
-          </div>
-        </section>
-      }
-
-      @if (activeTab === 'connections') {
-        <section class="card">
-          <h3>Add SonarQube Server</h3>
-          <div class="form-grid">
-            <input [(ngModel)]="connForm.name" placeholder="Connection Name" />
-            <input [(ngModel)]="connForm.baseUrl" placeholder="SonarQube URL (e.g. http://sonarqube:9000)" />
-            <input [(ngModel)]="connForm.secretCredential" type="password" placeholder="SonarQube Token" />
-            <label><input type="checkbox" [(ngModel)]="connForm.privateHost" /> Private / Internal Host</label>
-          </div>
-          <div class="actions">
-            <button type="button" class="btn btn-secondary" (click)="testConnection()">Test Connection</button>
-            <button type="button" class="btn btn-primary" (click)="saveConnection()">Save Connection</button>
-          </div>
-        </section>
-
-        <section class="card">
-          <h3>Configured SonarQube Servers</h3>
-          @if (connections.length === 0) {
-            <p class="muted">No SonarQube connections configured.</p>
-          } @else {
-            <table class="data-table">
-              <thead>
-                <tr><th>Name</th><th>URL</th><th>Status</th><th>Health</th><th>Actions</th></tr>
-              </thead>
-              <tbody>
-                @for (c of connections; track c.id) {
-                  <tr>
-                    <td>{{ c.name }}</td>
-                    <td>{{ c.baseUrl }}</td>
-                    <td>{{ c.status }}</td>
-                    <td>{{ c.lastHealthStatus }}</td>
-                    <td>
-                      <button type="button" class="btn btn-sm" (click)="checkHealth(c.id)">Health Check</button>
-                      <button type="button" class="btn btn-sm btn-danger" (click)="revokeConnection(c.id)">Revoke</button>
-                    </td>
-                  </tr>
-                }
-              </tbody>
-            </table>
-          }
-        </section>
-      }
-
-      @if (activeTab === 'run') {
-        <section class="card">
-          <h3>Start Independent Code Analysis</h3>
-          <div class="form-grid">
-            <input [(ngModel)]="selectedProjectId" type="number" placeholder="Project ID" (change)="loadProjectData()" />
-            <input [(ngModel)]="runForm.associationId" type="number" placeholder="SonarQube Association ID" />
-            <input [(ngModel)]="runForm.repositoryIntegrationId" type="number" placeholder="Repository Integration ID" />
-            <input [(ngModel)]="runForm.branch" placeholder="Branch (e.g. main)" />
-            <input [(ngModel)]="runForm.commitSha" placeholder="Commit SHA (optional)" />
-          </div>
-          <div class="actions">
-            <button type="button" class="btn btn-primary" (click)="startAnalysis()">Start Analysis</button>
-          </div>
-        </section>
-      }
-
-      @if (activeTab === 'history') {
-        <section class="card">
-          <h3>Standalone Analysis Runs</h3>
-          @if (runs.length === 0) {
-            <p class="muted">No standalone analysis runs recorded.</p>
-          } @else {
-            <table class="data-table">
-              <thead>
-                <tr><th>ID</th><th>Project Key</th><th>Branch</th><th>Status</th><th>CE Task</th><th>Started</th></tr>
-              </thead>
-              <tbody>
-                @for (r of runs; track r.id) {
-                  <tr>
-                    <td>#{{ r.id }}</td>
-                    <td>{{ r.sonarProjectKey }}</td>
-                    <td>{{ r.branch }}</td>
-                    <td>{{ r.status }}</td>
-                    <td>{{ r.ceTaskId || '-' }}</td>
-                    <td>{{ r.startedAt || '-' }}</td>
-                  </tr>
-                }
-              </tbody>
-            </table>
-          }
-        </section>
-      }
-
-      @if (activeTab === 'metrics') {
-        <section class="card">
-          <h3>Quality Gates &amp; Code Metrics</h3>
-          <div class="actions">
-            <input [(ngModel)]="metricsAssociationId" type="number" placeholder="Association ID" />
-            <button type="button" class="btn btn-primary" (click)="loadMeasures()">Load Metrics</button>
-          </div>
-          @if (measures) {
-            <pre class="code-block">{{ measures | json }}</pre>
-          }
-        </section>
-      }
-    </div>
-  `,
-  styles: [`
-    .page-shell { padding: 1.5rem; display: flex; flex-direction: column; gap: 1rem; }
-    .tab-bar { display: flex; gap: 0.5rem; flex-wrap: wrap; }
-    .tab-btn { padding: 0.5rem 1rem; border: 1px solid #d0d7de; background: #fff; border-radius: 6px; cursor: pointer; }
-    .tab-btn.active { background: #0f172a; color: #fff; border-color: #0f172a; }
-    .card-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 1rem; }
-    .card { background: #fff; border: 1px solid #e2e8f0; border-radius: 8px; padding: 1rem; }
-    .form-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 0.75rem; margin-bottom: 1rem; }
-    .actions { display: flex; gap: 0.5rem; align-items: center; flex-wrap: wrap; }
-    .data-table { width: 100%; border-collapse: collapse; }
-    .data-table th, .data-table td { padding: 0.5rem; border-bottom: 1px solid #e2e8f0; text-align: left; }
-    .alert { padding: 0.75rem 1rem; border-radius: 6px; }
-    .alert-error { background: #fef2f2; color: #991b1b; }
-    .alert-success { background: #f0fdf4; color: #166534; }
-    .code-block { background: #0f172a; color: #e2e8f0; padding: 1rem; border-radius: 6px; overflow: auto; }
-  `]
+  selector: 'app-code-analysis', standalone: true,
+  imports: [DatePipe, FormsModule, RouterLink, ProviderSettingsComponent, AnalysisReportComponent],
+  templateUrl: './code-analysis.component.html', styleUrl: '../cicd/integration.css'
 })
 export class CodeAnalysisComponent implements OnInit {
-  private readonly http = inject(HttpClient);
-  private readonly api = '';
+  private api = inject(CodeAnalysisApiService);
+  private hub = inject(CicdApiService);
+  private projectsApi = inject(Milestone2ApiService);
+  private route = inject(ActivatedRoute);
+  private roles = inject(AuthStateService).getRoles();
+  private destroy = inject(DestroyRef);
+  private request = 0;
+  admin = this.roles.includes('ADMIN');
+  operator = this.admin || this.roles.includes('PROJECT_MANAGER') || this.roles.includes('DEVOPS_ENGINEER');
+  projects: ProjectDto[] = [];
+  connections: ProviderConnectionDto[] = [];
+  repositories: RepositoryIntegrationDto[] = [];
+  mappings: SonarAssociationDto[] = [];
+  pipelines: PipelineDto[] = [];
+  runs: AnalysisRun[] = [];
+  reportRun: number | null = null;
+  results: SonarAnalysisDto[] = [];
+  metrics: {metric: string; value: string}[] = [];
+  project = 0; repo = 0; server = 0; mapping = 0; pipeline = 0;
+  key = ''; error = ''; message = ''; busy = false; loading = true;
+  private metricsRequest = 0;
 
-  activeTab: CodeAnalysisTab = 'overview';
-  connections: any[] = [];
-  associations: any[] = [];
-  runs: any[] = [];
-  measures: any = null;
-  selectedProjectId = 1;
-  metricsAssociationId: number | null = null;
-  statusMessage: string | null = null;
-  errorMessage: string | null = null;
-
-  connForm = {
-    name: '',
-    baseUrl: '',
-    secretCredential: '',
-    privateHost: false
-  };
-
-  runForm = {
-    associationId: null as number | null,
-    repositoryIntegrationId: null as number | null,
-    branch: 'main',
-    commitSha: ''
-  };
-
-  ngOnInit(): void {
-    this.loadConnections();
-    this.loadProjectData();
+  loadProjects() {
+    this.projectsApi.getProjects().subscribe({next: r => {
+      if (!r.success || !r.data) return this.fail({});
+      this.projects = r.data.filter(p => p.status === 'ACTIVE');
+      const preferred = Number(this.route.snapshot.queryParamMap.get('project'));
+      this.project = this.projects.find(p => p.id === preferred)?.id ?? this.projects[0]?.id ?? 0;
+      this.load();
+    }, error: e => this.fail(e)});
   }
 
-  loadConnections(): void {
-    this.http.get<any>(`${this.api}/api/v1/cicd/connections?providerType=SONARQUBE`).subscribe({
-      next: (res) => (this.connections = res.data ?? []),
-      error: (err) => (this.errorMessage = err?.error?.message ?? 'Failed to load SonarQube connections.')
-    });
-  }
-
-  loadProjectData(): void {
-    if (!this.selectedProjectId) return;
-    this.http.get<any>(`${this.api}/api/v1/code-analysis/projects/${this.selectedProjectId}/runs`).subscribe({
-      next: (res) => (this.runs = res.data ?? []),
-      error: () => {}
-    });
-    this.http.get<any>(`${this.api}/api/v1/cicd/projects/${this.selectedProjectId}/sonarqube/associations`).subscribe({
-      next: (res) => (this.associations = res.data ?? []),
-      error: () => {}
+  ngOnInit() {
+    this.loadProjects();
+    timer(12000, 12000).pipe(takeUntilDestroyed(this.destroy)).subscribe(() => {
+      if (!this.busy && !this.loading && !this.error && this.runs.some(r => ['QUEUED', 'RUNNING', 'SUBMITTED'].includes(r.status))) this.load(true);
     });
   }
 
-  testConnection(): void {
-    this.errorMessage = null;
-    this.statusMessage = null;
-    this.http.post<any>(`${this.api}/api/v1/cicd/connections/test`, {
-      providerType: 'SONARQUBE',
-      baseUrl: this.connForm.baseUrl,
-      authType: 'TOKEN',
-      secretCredential: this.connForm.secretCredential,
-      privateHost: this.connForm.privateHost
-    }).subscribe({
-      next: (res) => {
-        const result = res.data;
-        if (result?.healthy) {
-          this.statusMessage = result.message;
-        } else {
-          this.errorMessage = result?.message ?? 'Connection test failed.';
-        }
-      },
-      error: (err) => (this.errorMessage = err?.error?.message ?? 'Connection test failed.')
-    });
+  get choices() {
+    return this.pipelines.filter(p => p.enabled && p.approvalStatus === 'APPROVED' &&
+      p.repositoryIntegrationId === this.repo && p.sonarqubeAssociationId === this.mapping && !p.imageRepositoryId &&
+      isAnalysisPipeline(p));
   }
 
-  saveConnection(): void {
-    this.errorMessage = null;
-    this.http.post<any>(`${this.api}/api/v1/cicd/connections`, {
-      name: this.connForm.name,
-      providerType: 'SONARQUBE',
-      baseUrl: this.connForm.baseUrl,
-      authType: 'TOKEN',
-      secretCredential: this.connForm.secretCredential,
-      privateHost: this.connForm.privateHost
-    }).subscribe({
-      next: () => {
-        this.statusMessage = 'SonarQube connection saved.';
-        this.loadConnections();
-      },
-      error: (err) => (this.errorMessage = err?.error?.message ?? 'Failed to save connection.')
-    });
+  changeProject() {
+    this.reportRun = null;
+    this.repo = this.mapping = this.pipeline = this.server = 0;
+    this.key = this.message = '';
+    this.clearMetrics();
+    this.load();
   }
 
-  checkHealth(id: number): void {
-    this.http.post<any>(`${this.api}/api/v1/cicd/connections/${id}/health-check`, {}).subscribe({
-      next: () => {
-        this.statusMessage = 'Health check completed.';
-        this.loadConnections();
-      },
-      error: (err) => (this.errorMessage = err?.error?.message ?? 'Health check failed.')
-    });
+  load(quiet = false) {
+    const id = this.project;
+    const seq = ++this.request;
+    this.error = '';
+    this.loading = !quiet;
+    if (!id) { this.loading = false; return; }
+    forkJoin({
+      servers: this.hub.listConnections('SONARQUBE'), repos: this.hub.listProjectRepositories(id),
+      mappings: this.hub.listSonarAssociations(id), runs: this.api.history(id),
+      results: this.hub.listSonarAnalyses(id), pipelines: this.hub.listPipelines(id)
+    }).subscribe({next: data => {
+      if (seq !== this.request) return;
+      if (Object.values(data).some(r => !r.success || !r.data)) return this.fail({});
+      this.connections = data.servers.data ?? [];
+      this.repositories = (data.repos.data ?? []).filter(r => r.status === 'ACTIVE');
+      this.mappings = data.mappings.data ?? [];
+      this.runs = data.runs.data ?? [];
+      this.results = data.results.data ?? [];
+      this.pipelines = data.pipelines.data ?? [];
+      this.loading = false;
+    }, error: e => { if (seq === this.request) this.fail(e); }});
   }
 
-  revokeConnection(id: number): void {
-    this.http.post<any>(`${this.api}/api/v1/cicd/connections/${id}/revoke`, {}).subscribe({
-      next: () => {
-        this.statusMessage = 'Connection revoked.';
-        this.loadConnections();
-      },
-      error: (err) => (this.errorMessage = err?.error?.message ?? 'Failed to revoke connection.')
-    });
+  associate() {
+    if (!this.repo || !this.server || !this.key.trim() || this.busy) return;
+    this.busy = true;
+    this.hub.associateSonarProject(this.project, {connectionId: this.server, repositoryIntegrationId: this.repo,
+      sonarProjectKey: this.key.trim(), sonarProjectName: this.key.trim(), discoveryMode: 'MANUAL_VERIFIED'})
+      .subscribe({next: r => {
+        if (!r.success || !r.data) return this.fail({});
+        this.mapping = r.data.id;
+        this.busy = false;
+        this.message = 'Project associated. Select its approved analysis job.';
+        this.load();
+      }, error: e => this.fail(e)});
   }
 
-  startAnalysis(): void {
-    this.errorMessage = null;
-    this.http.post<any>(`${this.api}/api/v1/code-analysis/projects/${this.selectedProjectId}/runs`, this.runForm).subscribe({
-      next: () => {
-        this.statusMessage = 'Code analysis run initiated.';
-        this.loadProjectData();
-        this.activeTab = 'history';
-      },
-      error: (err) => (this.errorMessage = err?.error?.message ?? 'Failed to start code analysis.')
-    });
+  start() {
+    const p = this.choices.find(x => x.id === this.pipeline);
+    if (!p || this.busy || !this.operator) return;
+    this.busy = true;
+    this.message = '';
+    this.api.start(this.project, {branch: p.branch, pipelineId: p.id, repositoryIntegrationId: this.repo,
+      associationId: this.mapping}).subscribe({next: r => {
+        if (!r.success || !r.data) return this.fail({});
+        this.busy = false;
+        this.message = 'Analysis #' + r.data.id + ' · ' + r.data.status;
+        this.load();
+      }, error: e => this.fail(e)});
   }
 
-  loadMeasures(): void {
-    if (!this.metricsAssociationId) return;
-    this.http.get<any>(`${this.api}/api/v1/code-analysis/projects/${this.selectedProjectId}/associations/${this.metricsAssociationId}/measures`).subscribe({
-      next: (res) => (this.measures = res.data),
-      error: (err) => (this.errorMessage = err?.error?.message ?? 'Failed to load metrics.')
-    });
+  clearMetrics() { this.metricsRequest++; this.metrics = []; }
+  measures(id: number) {
+    const seq = ++this.metricsRequest;
+    this.api.measures(this.project, id).subscribe({next: r => {
+      if (seq !== this.metricsRequest) return;
+      if (!r.success || !r.data?.component?.measures) return this.fail({});
+      this.metrics = r.data.component.measures;
+    }, error: e => { if (seq === this.metricsRequest) this.fail(e); }});
+  }
+
+  private fail(e: {status?: number}) {
+    this.loading = this.busy = false;
+    this.message = '';
+    this.error = e.status === 403 ? 'You do not have access to this operation.' :
+      'Analysis request failed. Check the project, approved job and provider connection.';
   }
 }
