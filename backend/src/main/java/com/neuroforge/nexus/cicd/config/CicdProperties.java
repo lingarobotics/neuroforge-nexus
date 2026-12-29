@@ -1,5 +1,6 @@
 package com.neuroforge.nexus.cicd.config;
 
+import java.util.Map;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.stereotype.Component;
 
@@ -10,6 +11,18 @@ import org.springframework.stereotype.Component;
 @Component
 @ConfigurationProperties(prefix = "cicd")
 public class CicdProperties {
+    // Non-secret expectations only. The API credential belongs to the encrypted provider row.
+    public record SonarAccount(String baseUrl, String login, String projectKey, String jenkinsScannerUrl) {}
+    private Map<Long, SonarAccount> sonarAccounts = Map.of();
+
+    public Map<Long, SonarAccount> getSonarAccounts() {
+        return sonarAccounts;
+    }
+
+    public void setSonarAccounts(Map<Long, SonarAccount> sonarAccounts) {
+        this.sonarAccounts = Map.copyOf(sonarAccounts);
+    }
+
     private String credentialEncryptionKey = "";
     private String githubApiBaseUrl = "https://api.github.com";
     private String githubWebBaseUrl = "https://github.com";

@@ -1,11 +1,15 @@
 package com.neuroforge.nexus.cicd.service;
 
+import com.neuroforge.nexus.cicd.config.CicdProperties;
+import com.neuroforge.nexus.cicd.domain.CicdEnums.AssociationStatus;
 import com.neuroforge.nexus.cicd.domain.CicdEnums.ConnectionStatus;
 import com.neuroforge.nexus.cicd.domain.CicdEnums.HealthStatus;
 import com.neuroforge.nexus.cicd.domain.CicdEnums.ProviderType;
 import com.neuroforge.nexus.cicd.domain.ProviderConnection;
 import com.neuroforge.nexus.cicd.integration.github.GitHubApiClient;
+import com.neuroforge.nexus.cicd.integration.sonarqube.SonarQubeApiClient;
 import com.neuroforge.nexus.cicd.repository.ProviderConnectionRepository;
+import com.neuroforge.nexus.cicd.repository.SonarQubeProjectAssociationRepository;
 import com.neuroforge.nexus.cicd.security.CicdAccessService;
 import com.neuroforge.nexus.cicd.security.CicdAuditService;
 import com.neuroforge.nexus.cicd.security.CredentialEncryptionService;
@@ -28,6 +32,8 @@ import org.springframework.web.server.ResponseStatusException;
  */
 @Service
 public class ProviderConnectionService {
+    private final CicdProperties properties;
+    private final SonarQubeProjectAssociationRepository sonarProjects;
     private final ProviderConnectionRepository connections;
     private final CredentialEncryptionService encryption;
     private final OutboundConnectionGuard outboundGuard;
@@ -36,12 +42,16 @@ public class ProviderConnectionService {
     private final CicdAuditService audit;
 
     public ProviderConnectionService(
+            CicdProperties properties,
+            SonarQubeProjectAssociationRepository sonarProjects,
             ProviderConnectionRepository connections,
             CredentialEncryptionService encryption,
             OutboundConnectionGuard outboundGuard,
             GitHubApiClient gitHubApiClient,
             CicdAccessService access,
             CicdAuditService audit) {
+        this.properties = properties;
+        this.sonarProjects = sonarProjects;
         this.connections = connections;
         this.encryption = encryption;
         this.outboundGuard = outboundGuard;
@@ -67,7 +77,7 @@ public class ProviderConnectionService {
                     HttpStatus.BAD_REQUEST,
                     "Connection is not of expected provider type " + expectedType);
         }
-        if (conn.status != ConnectionStatus.ACTIVE) {
+        if (conn.status != ConnectionStatus.ACTIVE || (conn.privateHost && !conn.hostApproved)) {
             throw new ResponseStatusException(
                     HttpStatus.CONFLICT,
                     "Provider connection is not ACTIVE (current status: " + conn.status + ")");
@@ -127,8 +137,7 @@ public class ProviderConnectionService {
             String usernameOrAppId,
             Boolean privateHost) {
         access.requireAdmin(actor, "update external provider connections");
-        ProviderConnection conn = connections.findById(connectionId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Provider connection not found"));
+        ProviderConnection conn = forChange(connectionId);
         if (name != null && !name.isBlank() && !name.trim().equals(conn.name)) {
             connections.findByName(name.trim()).ifPresent(existing -> {
                 if (!existing.id.equals(conn.id)) {
@@ -140,7 +149,10 @@ public class ProviderConnectionService {
         if (baseUrl != null && !baseUrl.isBlank()) {
             boolean allowPrivate = privateHost != null ? privateHost : conn.hostApproved;
             URI validated = outboundGuard.validateDestination(baseUrl, allowPrivate);
-            conn.baseUrl = validated.toString();
+            if (!validated.toString().equals(conn.baseUrl)) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT,
+                        "Register a new connection to change the destination of stored credentials");
+            }
             boolean isPrivate = (privateHost != null && privateHost)
                     || outboundGuard.isPrivateOrRestrictedDestination(validated.getHost());
             if (isPrivate && !conn.hostApproved) {
@@ -170,9 +182,9 @@ public class ProviderConnectionService {
         access.requireAdmin(actor, "test external provider connections");
         URI validated = outboundGuard.validateDestination(baseUrl, privateHost);
         boolean isPrivate = outboundGuard.isPrivateOrRestrictedDestination(validated.getHost());
-        if (isPrivate && !privateHost) {
+        if (isPrivate || privateHost) {
             return new com.neuroforge.nexus.cicd.api.CicdModels.TestConnectionResult(
-                    false, "Private/internal host requires explicit privateHost approval");
+                    false, "Register and approve private destinations before checking health");
         }
         try {
             if (providerType == ProviderType.GITHUB_APP) {
@@ -193,9 +205,13 @@ public class ProviderConnectionService {
                         true, "GitHub App endpoint reachable");
             }
             RestClient client = outboundGuard.buildSecureRestClient(validated.toString(), privateHost);
+            if (providerType == ProviderType.SONARQUBE) {
+                boolean valid = SonarQubeApiClient.authenticated(client, secretCredential);
+                return new com.neuroforge.nexus.cicd.api.CicdModels.TestConnectionResult(
+                        valid, valid ? "SonarQube authenticated" : "SonarQube rejected the token");
+            }
             String path = switch (providerType) {
                 case JENKINS -> "/api/json?tree=mode";
-                case SONARQUBE -> "/api/system/status";
                 case DOCKER_REGISTRY -> "/v2/";
                 default -> "/";
             };
@@ -206,11 +222,7 @@ public class ProviderConnectionService {
                                 && secretCredential != null && !secretCredential.isBlank()) {
                             h.setBasicAuth(usernameOrAppId.trim(), secretCredential);
                         } else if (secretCredential != null && !secretCredential.isBlank()) {
-                            if (providerType == ProviderType.SONARQUBE) {
-                                h.setBasicAuth(secretCredential, "");
-                            } else {
-                                h.setBearerAuth(secretCredential);
-                            }
+                            h.setBearerAuth(secretCredential);
                         }
                     })
                     .retrieve()
@@ -226,8 +238,11 @@ public class ProviderConnectionService {
     @Transactional
     public ProviderConnection approve(UserAccount actor, Long connectionId, boolean approvePrivateHost) {
         access.requireAdmin(actor, "approve provider connections");
-        ProviderConnection conn = connections.findById(connectionId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Provider connection not found"));
+        ProviderConnection conn = forChange(connectionId);
+        if (conn.status == ConnectionStatus.REVOKED) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Connection revoked");
+        }
+        outboundGuard.validateDestination(conn.baseUrl, conn.privateHost && approvePrivateHost);
         if (conn.privateHost && !approvePrivateHost && !conn.hostApproved) {
             throw new ResponseStatusException(
                     HttpStatus.BAD_REQUEST,
@@ -252,8 +267,21 @@ public class ProviderConnectionService {
     public ProviderConnection rotateCredentials(
             UserAccount actor, Long connectionId, String newSecret, String newWebhookSecret) {
         access.requireAdmin(actor, "rotate provider credentials");
-        ProviderConnection conn = connections.findById(connectionId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Provider connection not found"));
+        ProviderConnection conn = forChange(connectionId);
+        if (conn.providerType == ProviderType.SONARQUBE) {
+            if (conn.status == ConnectionStatus.REVOKED) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "SonarQube connection revoked");
+            }
+            if ((newSecret == null || newSecret.isBlank()) && (newWebhookSecret == null || newWebhookSecret.isBlank())) {
+                throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "A replacement credential is required");
+            }
+            if (newSecret != null && !newSecret.isBlank()) {
+                validateSonarAccount(conn, newSecret);
+                conn.lastHealthStatus = HealthStatus.UNKNOWN;
+                conn.lastHealthCheckedAt = null;
+                conn.lastHealthMessage = null;
+            }
+        }
         if (newSecret != null && !newSecret.isBlank()) {
             conn.encryptedCredentials = encryption.encrypt(newSecret);
         }
@@ -271,8 +299,7 @@ public class ProviderConnectionService {
     @Transactional
     public ProviderConnection revoke(UserAccount actor, Long connectionId) {
         access.requireAdmin(actor, "revoke provider connections");
-        ProviderConnection conn = connections.findById(connectionId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Provider connection not found"));
+        ProviderConnection conn = forChange(connectionId);
         conn.status = ConnectionStatus.REVOKED;
         conn.encryptedCredentials = null;
         conn.encryptedWebhookSecret = null;
@@ -285,8 +312,7 @@ public class ProviderConnectionService {
 
     @Transactional
     public ProviderConnection checkHealth(UserAccount actor, Long connectionId) {
-        ProviderConnection conn = connections.findById(connectionId)
-                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Provider connection not found"));
+        ProviderConnection conn = forChange(connectionId);
         if (conn.status == ConnectionStatus.REVOKED) {
             conn.lastHealthStatus = HealthStatus.UNHEALTHY;
             conn.lastHealthMessage = "Connection has been revoked";
@@ -317,7 +343,7 @@ public class ProviderConnectionService {
                     conn.lastHealthCheckedAt = LocalDateTime.now();
                     return connections.save(conn);
                 }
-                RestClient client = outboundGuard.buildSecureRestClient(conn.baseUrl, conn.hostApproved);
+                RestClient client = outboundGuard.buildSecureRestClient(conn.baseUrl, conn.privateHost && conn.hostApproved);
                 var response = client.get()
                         .uri("/app")
                         .header("Authorization", "Bearer " + appJwt)
@@ -330,21 +356,34 @@ public class ProviderConnectionService {
                 conn.lastHealthCheckedAt = LocalDateTime.now();
                 return connections.save(conn);
             }
-            RestClient client = outboundGuard.buildSecureRestClient(conn.baseUrl, conn.hostApproved);
+            if (conn.providerType == ProviderType.SONARQUBE) {
+                try {
+                    validateSonarAccount(conn, secret);
+                    conn.lastHealthStatus = HealthStatus.HEALTHY;
+                    conn.lastHealthMessage = "SonarQube account and linked projects validated";
+                } catch (ResponseStatusException ex) {
+                    conn.lastHealthStatus = HealthStatus.UNHEALTHY;
+                    conn.lastHealthMessage = ex.getReason();
+                }
+                conn.lastHealthCheckedAt = LocalDateTime.now();
+                return connections.save(conn);
+            }
+            RestClient client = outboundGuard.buildSecureRestClient(conn.baseUrl, conn.privateHost && conn.hostApproved);
             String probePath = switch (conn.providerType) {
-                case GITHUB_APP -> "/app";
+                case GITHUB_APP, SONARQUBE -> throw new IllegalStateException("Provider requires its own health check");
                 case JENKINS -> "/api/json";
-                case SONARQUBE -> "/api/system/status";
                 case DOCKER_REGISTRY -> "/v2/";
             };
             var requestSpec = client.get().uri(probePath);
             if (secret != null && !secret.isBlank()) {
-                if (conn.providerType == ProviderType.SONARQUBE) {
-                    requestSpec = requestSpec.headers(h -> h.setBasicAuth(secret, ""));
-                } else if (conn.providerType == ProviderType.JENKINS && conn.usernameOrAppId != null) {
+                if (conn.providerType == ProviderType.JENKINS && conn.usernameOrAppId != null) {
                     requestSpec = requestSpec.headers(h -> h.setBasicAuth(conn.usernameOrAppId, secret));
-                } else if (conn.providerType == ProviderType.DOCKER_REGISTRY && conn.usernameOrAppId != null) {
-                    requestSpec = requestSpec.headers(h -> h.setBasicAuth(conn.usernameOrAppId, secret));
+                } else if (conn.providerType == ProviderType.DOCKER_REGISTRY) {
+                    if (conn.usernameOrAppId == null || conn.usernameOrAppId.isBlank()) {
+                        requestSpec = requestSpec.headers(h -> h.setBearerAuth(secret));
+                    } else {
+                        requestSpec = requestSpec.headers(h -> h.setBasicAuth(conn.usernameOrAppId, secret));
+                    }
                 }
             }
             var response = requestSpec.retrieve().toBodilessEntity();
@@ -360,10 +399,33 @@ public class ProviderConnectionService {
                             : "HTTP " + code;
         } catch (Exception ex) {
             conn.lastHealthStatus = HealthStatus.UNHEALTHY;
-            conn.lastHealthMessage = ex.getMessage() == null ? "Health check failed" : ex.getMessage();
+            conn.lastHealthMessage = "Provider health check failed";
         }
         conn.lastHealthCheckedAt = LocalDateTime.now();
         return connections.save(conn);
+    }
+
+    private ProviderConnection forChange(Long id) {
+        // Serialize SonarQube row updates so a concurrent health check cannot restore an older secret.
+        connections.lockForChange(id, ProviderType.SONARQUBE);
+        return connections.findById(id)
+                .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Provider connection not found"));
+    }
+
+    private void validateSonarAccount(ProviderConnection conn, String candidate) {
+        if (conn.status != ConnectionStatus.ACTIVE || (conn.privateHost && !conn.hostApproved)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Approve the SonarQube destination first");
+        }
+        var expected = properties.getSonarAccounts().get(conn.id);
+        var keys = sonarProjects.findAllByConnectionIdAndStatus(conn.id, AssociationStatus.ACTIVE)
+                .stream().map(association -> association.sonarProjectKey).distinct().toList();
+        if (expected != null && (expected.login() == null || expected.login().isBlank()
+                || expected.baseUrl() == null || !expected.baseUrl().replaceFirst("/$", "").equals(conn.baseUrl.replaceFirst("/$", ""))
+                || expected.projectKey() == null || !keys.contains(expected.projectKey()))) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "SonarQube destination or active project does not match policy");
+        }
+        RestClient client = outboundGuard.buildSecureRestClient(conn.baseUrl, conn.privateHost && conn.hostApproved);
+        SonarQubeApiClient.validateAccess(client, candidate, expected == null ? null : expected.login(), keys);
     }
 
     public String decryptCredential(ProviderConnection conn) {

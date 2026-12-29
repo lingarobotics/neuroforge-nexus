@@ -114,3 +114,12 @@ management:
     health:
       probes:
         enabled: true
+
+# Non-secret validation policy for the existing Nexus SonarQube connection.
+cicd:
+  sonar-accounts:
+    "8":
+      base-url: http://localhost:9000
+      jenkins-scanner-url: http://nexus-sonarqube:9000
+      login: neuroforge-integration
+      project-key: neuroforge-nexus

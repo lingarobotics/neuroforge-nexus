@@ -15,7 +15,7 @@ This guide is for administrators and engineers connecting M3 to an existing Neur
 
 ### M3 settings
 
-[CicdProperties](../../../backend/src/main/java/com/neuroforge/nexus/cicd/config/CicdProperties.java) binds the `cicd` prefix. The names below are Spring property names. Verify how the actual launcher maps environment names to those properties. The template labels the key `CICD_CREDENTIAL_ENCRYPTION_KEY`. No explicit M3 variable mapping appears in `application.yml`.
+[CicdProperties](../../../backend/src/main/java/com/neuroforge/nexus/cicd/config/CicdProperties.java) binds the `cicd` prefix. The names below are Spring property names. Verify how the actual launcher maps environment names to those properties. The template labels the key `CICD_CREDENTIAL_ENCRYPTION_KEY`. The `cicd.sonar-accounts` settings in `application.yml` contain public validation criteria only.
 
 | Property | Default and use |
 |---|---|
@@ -57,16 +57,35 @@ PM means `PROJECT_MANAGER` and DevOps means `DEVOPS_ENGINEER`. The [API inventor
 |---|---|---|
 | `GITHUB_APP` | App ID and RSA private key for an App JWT, then installation token for repository access | `/app` with App JWT |
 | `JENKINS` | Username and API token via Basic auth | `/api/json` |
-| `SONARQUBE` | Token as Basic username, empty password | `/api/system/status` |
+| `SONARQUBE` | API User Token as Basic username, empty password | Validate authentication, account login and active project keys |
 | `DOCKER_REGISTRY` | Basic or token-only bearer for registry operations | `/v2/`, with Basic when username and secret are supplied |
 
 Provider DTOs omit encrypted secret fields. They include connection metadata and health messages. Forms accept plaintext inputs before submission. Webhook payloads, pipeline defaults, attempt inputs and error text have separate storage paths. Credential encryption gives no blanket guarantee for these fields. Use restricted provider permissions and keep publishing credentials in the CI environment. The ADR’s minimum GitHub permissions are design guidance. A successful App probe does not validate repository selection or workflow dispatch permissions.
+
+### SonarQube credential separation
+
+| Purpose | Credential | Where it belongs |
+|---|---|---|
+| Scanner execution | `SONAR_TOKEN` (Global Analysis Token) | Jenkins credential `sonarqube-token` used by `Jenkinsfile.analysis` and the scanner secrets in GitHub Actions |
+| Nexus Web API | `SONAR_API_TOKEN` (User Token for `neuroforge-integration`) | Protected input to an administrator's rotation request for connection `8`. Subsequent requests use that connection's encrypted credential. |
+
+Nexus never reads `SONAR_API_TOKEN` as a runtime override. Changing a local variable alone leaves the database unchanged. Keep the existing encryption key and the webhook secret. The `cicd.sonar-accounts` entry for ID `8` pins the local server, account and project below. Review this non-secret mapping when deploying to another installation where IDs may differ. Connections without a policy still check authentication, a nonempty login and each active project during health checks and credential replacement.
+
+#### Rotate and verify connection 8
+
+1. Confirm the updated backend is running. Use a signed-in Nexus administrator and a trusted client with request logging and history disabled. Use HTTPS outside isolated loopback development. Check `GET /api/v1/cicd/connections?providerType=SONARQUBE` for active, approved connection `8` at `http://localhost:9000`. Confirm active association `1` for `neuroforge-nexus` on Nexus project `2` and approved pipeline `5`. Stop if identity, authorization or destination is uncertain.
+2. Send `POST /api/v1/cicd/connections/8/rotate-secret` with JSON field `secretCredential` populated in memory from the protected `SONAR_API_TOKEN` value. Omit `webhookSecret`. Never put credentials in URLs, command arguments, transcripts or troubleshooting output. The server validates the candidate before saving. A failed validation leaves both encrypted values intact.
+3. Check HTTP 200, `data.id` equal to `8`, `data.status` equal to `ACTIVE` and a new `data.credentialRotatedAt`. Rotation clears stale health information. Send `POST /api/v1/cicd/connections/8/health-check` and require `data.lastHealthStatus` equal to `HEALTHY`. HTTP 200 alone only confirms that the check completed.
+4. Read `GET /api/v1/code-analysis/projects/2/associations/1/measures` with project access. Verify the component key and recheck association `1` and pipeline `5`. Health and measures exercise the stored credential. A direct SonarQube request from a local shell cannot establish which credential Nexus uses.
+5. For an existing correlated report, check the matching CE task, analysis ID and gate using [the integration rules](M3_INTEGRATIONS_AND_API.md#sonarqube-server). If no corresponding analysis exists in Nexus, leave that live check unverified. Avoid creating evidence or starting a build for a credential check.
+
+If validation fails, check the configured account and [endpoint permissions](M3_INTEGRATIONS_AND_API.md#sonarqube-server). For a later rollback, repeat the same validated rotation with a retained, authorized User Token for this account. Keep the scanner credential in CI.
 
 ### Outbound destination checks
 
 **PARTIALLY IMPLEMENTED.** [OutboundConnectionGuard](../../../backend/src/main/java/com/neuroforge/nexus/cicd/security/OutboundConnectionGuard.java) validates HTTP(S) URLs and host presence, rejects embedded user information and explicitly named metadata endpoints, and classifies local names, failed DNS resolution, loopback, link/site-local, multicast, carrier-grade NAT and other restricted addresses. Its JDK HTTP client disables redirects and uses the default TLS configuration for HTTPS.
 
-- The boolean argument permits restricted destinations and plain HTTP. Registration passes the requested private-host flag. Jenkins, SonarQube, registry and health clients subsequently pass `hostApproved`. Since public connections also set that flag, this is not a private-host-only exception.
+- The boolean argument permits restricted destinations and plain HTTP. Registration passes the requested private-host flag. SonarQube requests using a saved connection require both `privateHost` and `hostApproved` for this exception.
 - The GitHub API client passes false independently. A configured API URL is not proof of GitHub domain ownership.
 - DNS inspection precedes the actual connection. The guard does not pin the verified address or compare the connected peer. Full DNS-rebinding prevention and transport security for approved HTTP endpoints are **UNVERIFIED**. Prefer HTTPS and independent network egress restrictions.
 

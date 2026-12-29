@@ -4,12 +4,18 @@ import com.neuroforge.nexus.cicd.config.CicdProperties;
 import java.net.InetAddress;
 import java.net.URI;
 import java.net.UnknownHostException;
-import java.net.http.HttpClient;
+import java.util.Arrays;
+import org.apache.hc.client5.http.DnsResolver;
+import org.apache.hc.client5.http.config.ConnectionConfig;
+import org.apache.hc.client5.http.impl.classic.HttpClients;
+import org.apache.hc.client5.http.impl.io.PoolingHttpClientConnectionManagerBuilder;
+import org.apache.hc.client5.http.ssl.ClientTlsStrategyBuilder;
+import org.apache.hc.core5.util.Timeout;
 import java.time.Duration;
 import java.util.Set;
 import javax.net.ssl.SSLContext;
 import org.springframework.http.HttpStatus;
-import org.springframework.http.client.JdkClientHttpRequestFactory;
+import org.springframework.http.client.HttpComponentsClientHttpRequestFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.server.ResponseStatusException;
@@ -58,8 +64,9 @@ public class OutboundConnectionGuard {
                     HttpStatus.BAD_REQUEST,
                     "Plain HTTP is only permitted for administrator-approved private hosts");
         }
-        if (uri.getUserInfo() != null) {
-            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Embedded credentials in URL are prohibited");
+        if (uri.getUserInfo() != null || uri.getRawQuery() != null || uri.getRawFragment() != null
+                || uri.getPort() > 65535 || uri.getPort() == 0) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid provider authority, query or fragment");
         }
         String host = uri.getHost();
         if (host == null || host.isBlank()) {
@@ -93,7 +100,8 @@ public class OutboundConnectionGuard {
                 return true;
             }
             for (InetAddress address : addresses) {
-                if (address.isAnyLocalAddress()
+                if ((address.getAddress().length == 16 && (address.getAddress()[0] & 0xfe) == 0xfc)
+                        || address.isAnyLocalAddress()
                         || address.isLoopbackAddress()
                         || address.isLinkLocalAddress()
                         || address.isSiteLocalAddress()
@@ -140,18 +148,75 @@ public class OutboundConnectionGuard {
     public RestClient buildSecureRestClient(
             String baseUrl, boolean privateHostApproved, SSLContext sslContext) {
         URI validated = validateDestination(baseUrl, privateHostApproved);
-        HttpClient.Builder builder = HttpClient.newBuilder()
-                .connectTimeout(Duration.ofMillis(properties.getHttpConnectTimeoutMs()))
-                .followRedirects(HttpClient.Redirect.NEVER);
-        if (sslContext != null) {
-            builder.sslContext(sslContext);
+        return pinnedClient(validated, privateHostApproved, sslContext, null);
+    }
+
+    public String destinationIdentity(URI uri) {
+        return identity(uri, resolve(uri, true));
+    }
+
+    private static String identity(URI uri, InetAddress[] addresses) {
+        return uri.toASCIIString() + "|" + Arrays.stream(addresses).map(InetAddress::getHostAddress)
+                .sorted().distinct().toList();
+    }
+
+    private InetAddress[] resolve(URI uri, boolean allowPrivate) {
+        try {
+            InetAddress[] addresses = InetAddress.getAllByName(uri.getHost());
+            for (InetAddress address : addresses) {
+                byte[] bytes = address.getAddress();
+                boolean local = address.isSiteLocalAddress() || address.isLoopbackAddress()
+                        || (bytes.length == 16 && (bytes[0] & 0xfe) == 0xfc);
+                if (address.isAnyLocalAddress() || address.isLinkLocalAddress() || address.isMulticastAddress()
+                        || isCarrierGradeNatOrReserved(address) || address.getHostAddress().equals("168.63.129.16")
+                        || (bytes.length == 4 && bytes[0] == 0)
+                        || (bytes.length == 16 && !local && (bytes[0] & 0xe0) != 0x20)
+                        || (local && !allowPrivate) || (!local && uri.getScheme().equalsIgnoreCase("http"))) {
+                    throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Destination address is prohibited");
+                }
+            }
+            return addresses;
+        } catch (UnknownHostException ex) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Destination cannot be resolved");
         }
-        HttpClient httpClient = builder.build();
-        JdkClientHttpRequestFactory requestFactory = new JdkClientHttpRequestFactory(httpClient);
-        requestFactory.setReadTimeout(Duration.ofMillis(properties.getHttpReadTimeoutMs()));
-        return RestClient.builder()
-                .baseUrl(validated.toString())
-                .requestFactory(requestFactory)
-                .build();
+    }
+
+    public RestClient pinnedClient(URI base, boolean privateApproved, SSLContext context, String approvedIdentity) {
+        URI uri = validateDestination(base.toString(), privateApproved);
+        InetAddress[] addresses = resolve(uri, privateApproved);
+        if (approvedIdentity != null && !approvedIdentity.equals(identity(uri, addresses))) {
+            throw new ResponseStatusException(HttpStatus.FORBIDDEN, "Destination changed. New approval required");
+        }
+        // Connect only to the checked addresses. Preserve the original host for SNI and hostname checks.
+        var manager = PoolingHttpClientConnectionManagerBuilder.create()
+                .setDefaultConnectionConfig(ConnectionConfig.custom()
+                        .setConnectTimeout(Timeout.ofMilliseconds(properties.getHttpConnectTimeoutMs()))
+                        .setSocketTimeout(Timeout.ofMilliseconds(properties.getHttpReadTimeoutMs())).build())
+                .setDnsResolver(new DnsResolver() {
+                    public InetAddress[] resolve(String host) throws UnknownHostException {
+                        if (!uri.getHost().replace("[", "").replace("]", "").equalsIgnoreCase(host)) {
+                            throw new UnknownHostException("Unexpected destination");
+                        }
+                        return addresses.clone();
+                    }
+                    public String resolveCanonicalHostname(String host) { return host; }
+                });
+        if (context != null) {
+            manager.setTlsSocketStrategy(ClientTlsStrategyBuilder.create().setSslContext(context).buildClassic());
+        }
+        var client = HttpClients.custom().setConnectionManager(manager.build()).disableRedirectHandling()
+                .disableAutomaticRetries().disableCookieManagement().disableContentCompression()
+                .setConnectionReuseStrategy((request, response, ctx) -> false).build();
+        var factory = new HttpComponentsClientHttpRequestFactory(client);
+        factory.setReadTimeout(Duration.ofMillis(properties.getHttpReadTimeoutMs()));
+        return RestClient.builder().baseUrl(uri.toString()).requestFactory(factory)
+                .requestInterceptor((request, body, execution) -> {
+                    URI target = request.getURI();
+                    if (!uri.getScheme().equalsIgnoreCase(target.getScheme())
+                            || !uri.getRawAuthority().equalsIgnoreCase(target.getRawAuthority())) {
+                        throw new java.io.IOException("Provider origin changed");
+                    }
+                    return execution.execute(request, body);
+                }).build();
     }
 }

@@ -38,6 +38,12 @@
 
     <dependencies>
 
+        <!-- Pin validated DNS answers at socket connect time, retaining TLS hostname checks. -->
+        <dependency>
+            <groupId>org.apache.httpcomponents.client5</groupId>
+            <artifactId>httpclient5</artifactId>
+        </dependency>
+
         <!-- Spring Boot Web -->
         <dependency>
             <groupId>org.springframework.boot</groupId>
