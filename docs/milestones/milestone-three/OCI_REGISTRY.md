@@ -1,23 +1,152 @@
-# Read-only registry inventory
+# Read-Only Registry Inventory
 
-## R0 decisions
+## R0. Architectural Decisions
 
-- Keep M3 ProviderConnection IDs, DOCKER_REGISTRY, v1 encrypted credentials, repository associations, project image DTOs, CI evidence snapshots and deployment checks. The M3 artifact tag remains a compatibility field. Remote tags have their own identity.
-- The registered base URL is the distribution origin. Registry kind, namespace and read authentication are independent of CI runner publishing credentials. Never supply a publisher credential here. No new production keys are generated. Key separation requires a provisioned key, an envelope with key ID and context, dual readers and an audited re-encryption rollout before retiring v1.
-- Global discovery and local observation access are admin operations. Project readers use the existing membership-checked project APIs. CI publication evidence stays authoritative. Discovery never writes publication, deployment or build records.
-- Docker inventory runs independently. The original digest-only provenance helper had no production caller. Reconcile explicitly using a configured repository, immutable digest and platform evidence. Preserve multiple verified producers.
-- Use manual bounded collection. Retain prior observations on incomplete scans. No Engine calls, registry mutations, automatic publication or cross-registry copies.
+### Backward Compatibility and Data Ownership
 
-## Operator workflow
+- Preserve the M3 `ProviderConnection` identifiers, `DOCKER_REGISTRY` provider type, v1 encrypted credentials, repository associations, project image DTOs, CI evidence snapshots, and deployment checks.
+- Retain the M3 artifact tag as a compatibility field. Remote registry tags maintain their own independent identity.
+- CI publication evidence remains authoritative for build provenance. Registry discovery must never create or modify publication, deployment, or build records.
+- Discovery is an observation workflow, not a replacement for existing CI/CD evidence.
 
-For a local anonymous Generic OCI registry, enter an explicit loopback HTTP origin such as `http://localhost:5000`. The backend classifies it as private even when the checkbox is clear. Approve the destination before testing. Credentials require HTTPS. An empty registry has no tags to discover. Docker Engine supplies the separate local image and container lists.
+### Registry Identity and Credential Isolation
 
-1. After normal Flyway startup, open Containers as an administrator. Register a dedicated read identity with an HTTPS distribution origin and no path. The generic provider accepts a custom origin. Named profiles bind to registry-1.docker.io, ghcr.io or quay.io. Approve a private destination before probing it.
-2. Test the connection. A public probe can succeed before credentials are tested. Refresh tags on a known repository to verify read access. Basic mode supports a Basic challenge or an exchange using username and read credential. Direct bearer mode supplies an existing token to the distribution origin after a validated challenge. Anonymous mode can exchange an anonymous challenge.
-3. Discover public repositories by namespace (organization for GHCR), or register an explicit path. Generic OCI uses the optional catalog. The namespace filters discovery and does not grant access. Provider directory requests never carry stored credentials. Generic token realms must be same-origin. Docker Hub also permits its fixed authentication endpoint. Registries with additional authentication origins require a separately reviewed allowlist.
-4. Refresh tags. Open Manifests to inspect configuration, layers and child platforms. Choose a local observation to verify a stored digest again. The match is a point-in-time result. The immutable manifest, local presence, registry read result and verified CI attempts are distinct. Project association uses the existing project artifact form. Only administrators grant project access to profiled connections.
-5. Collection history records synchronous operations. Refreshing reads stored data. Retry a failed operation after the indicated delay. Runs stop at 10 pages, 500 repositories, 100 tags or 128 unique manifests. Continuation is a safe page hint, never a remote URL. Retry starts at the beginning. Observations are retained, including tags that were not seen again. A last-seen timestamp is not a current availability guarantee.
+- Treat the registered base URL as the registry distribution origin.
+- Keep registry kind, namespace, and read authentication independent of CI runner publishing credentials.
+- Never provide a publisher credential through the registry read-connection workflow.
+- Do not generate additional production encryption keys.
+- Any future key separation requires:
+  1. A separately provisioned encryption key.
+  2. An envelope containing key ID and encryption context.
+  3. Dual-reader compatibility.
+  4. An audited re-encryption rollout.
+  5. Retirement of v1 only after successful migration.
 
-## Rollout
+### Authorization Boundaries
 
-Apply V21 through the normal Flyway process. Rehearse against an isolated PostgreSQL copy before rollout. Existing records have null registry kind. They retain their M3 contract. New profile rows require the new backend for negotiated authentication. Stop collecting and disable use of new profiles before reverting binaries. Leave additive tables and columns intact. No backfill or destructive rollback is required.
+- Global registry discovery and local observation access are administrator-only operations.
+- Project readers must use existing project APIs with membership validation.
+- Only administrators can grant project access to profiled registry connections.
+- Registry discovery must not bypass existing project authorization boundaries.
+
+### Docker and Registry Provenance
+
+- Docker inventory collection remains independent of registry discovery.
+- The original digest-only provenance helper had no production caller.
+- Reconciliation requires an explicit configured repository, immutable digest, and platform evidence.
+- Preserve multiple verified producers for the same image artifact.
+- A registry observation, local image presence, immutable manifest, and verified CI attempt represent distinct evidence sources.
+
+### Collection and Mutation Constraints
+
+- Use manually initiated, bounded collection.
+- Preserve previously stored observations when a scan is incomplete.
+- Do not introduce Docker Engine calls into registry discovery.
+- Do not introduce registry mutations, automatic publication, or cross-registry image copies.
+
+## R1. Operator Workflow
+
+### Registration Preconditions
+
+For a local anonymous Generic OCI registry:
+
+- Configure an explicit loopback HTTP distribution origin, such as `http://localhost:5000`.
+- The backend classifies loopback destinations as private even when the private-destination checkbox is not selected.
+- Require destination approval before connection testing.
+- Permit registry credentials only over HTTPS.
+- An empty registry has no tags to discover.
+- Docker Engine remains the independent source for local container and image inventory.
+
+### R1.1. Register a Registry Connection
+
+1. Complete normal Flyway startup.
+2. Sign in as an administrator and open **Containers**.
+3. Register a dedicated read identity using an HTTPS distribution origin without a path.
+4. Use the Generic OCI provider for custom registry origins.
+5. Use named profiles for:
+   - Docker Hub: `registry-1.docker.io`
+   - GitHub Container Registry: `ghcr.io`
+   - Quay: `quay.io`
+6. Approve private destinations before initiating connection probes.
+
+The registry read identity must remain separate from CI runner publishing credentials.
+
+### R1.2. Test Connection and Read Authentication
+
+1. Test the registered connection.
+2. Treat a successful public probe as evidence of origin reachability, not proof that configured credentials work.
+3. Refresh tags for a known repository to verify registry read access.
+4. Support the following authentication modes:
+   - **Basic:** Respond to a Basic challenge or exchange credentials using the configured username and read credential.
+   - **Direct bearer:** Supply an existing token to the distribution origin after validating the authentication challenge.
+   - **Anonymous:** Exchange an anonymous authentication challenge where supported.
+
+Credential transmission and authentication negotiation must follow the registered origin and validated authentication policy.
+
+### R1.3. Discover Repositories
+
+1. Discover public repositories by namespace. For GHCR, the namespace represents the organization.
+2. Alternatively, register an explicit repository path.
+3. Use the optional catalog endpoint for Generic OCI discovery.
+4. Treat the namespace as a discovery filter, not an authorization grant.
+5. Never attach stored credentials to provider directory requests.
+6. Require Generic OCI token realms to be same-origin.
+7. Permit Docker Hub's fixed authentication endpoint as an explicit exception.
+8. Require a separately reviewed allowlist for registries that use additional authentication origins.
+
+### R1.4. Inspect Tags and Manifests
+
+1. Refresh tags for a configured repository.
+2. Open **Manifests** to inspect image configuration, layers, and child platforms.
+3. Select a local observation to re-verify its stored digest against the registry.
+4. Treat the result as a point-in-time verification.
+
+Keep the following evidence distinct:
+
+| Evidence | Meaning |
+|---|---|
+| Immutable manifest | Registry manifest identified by digest |
+| Local presence | Image observed through Docker Engine |
+| Registry read result | Result of the registry verification operation |
+| Verified CI attempts | Authoritative CI publication evidence |
+
+Project association must use the existing project artifact form. Only administrators can grant project access to profiled registry connections.
+
+### R1.5. Collection History and Limits
+
+- Collection history records synchronous operations.
+- Refreshing the interface reads persisted observations and does not initiate another remote scan.
+- Retry failed operations only after the indicated delay.
+- Enforce the following collection boundaries:
+
+| Resource | Maximum |
+|---|---:|
+| Pages | 10 |
+| Repositories | 500 |
+| Tags per repository | 100 |
+| Unique manifests | 128 |
+
+- Continuation values are safe page hints, never remote URLs.
+- Retry operations restart from the beginning.
+- Retain existing observations, including tags not encountered in subsequent scans.
+- A last-seen timestamp is historical evidence, not a guarantee of current availability.
+
+## R2. Database Rollout and Compatibility
+
+### Migration
+
+- Apply V21 through the normal Flyway startup process.
+- Rehearse the migration against an isolated PostgreSQL copy before production rollout.
+- Existing records retain a null registry kind and preserve their M3 compatibility contract.
+- New registry profile records require the updated backend for negotiated authentication.
+
+### Rollback Strategy
+
+1. Stop registry collection.
+2. Disable the use of newly introduced registry profiles.
+3. Revert application binaries only after those operations are disabled.
+4. Retain additive database tables and columns.
+
+No data backfill or destructive database rollback is required.
+
+The rollout preserves existing M3 records and avoids introducing a destructive migration dependency.
