@@ -138,6 +138,10 @@ public class ProviderConnectionService {
             Boolean privateHost) {
         access.requireAdmin(actor, "update external provider connections");
         ProviderConnection conn = forChange(connectionId);
+        if (conn.registryKind != null && (authType != null || usernameOrAppId != null)) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Register a new profile to change registry identity");
+        }
+        if (conn.providerType == ProviderType.DOCKER_REGISTRY) conn.registryGeneration++;
         if (name != null && !name.isBlank() && !name.trim().equals(conn.name)) {
             connections.findByName(name.trim()).ifPresent(existing -> {
                 if (!existing.id.equals(conn.id)) {
@@ -254,10 +258,15 @@ public class ProviderConnectionService {
             conn.hostApprovedAt = LocalDateTime.now();
         }
         conn.status = ConnectionStatus.ACTIVE;
+        if (conn.providerType == ProviderType.DOCKER_REGISTRY) conn.registryGeneration++;
         conn.approvedBy = actor;
         conn.approvedAt = LocalDateTime.now();
         conn = connections.save(conn);
 
+        if (conn.providerType == ProviderType.DOCKER_REGISTRY) {
+            audit.record("REGISTRY_CONNECTION_APPROVED", actor, "PROVIDER_CONNECTION", conn.id.toString(),
+                    Map.of("generation", conn.registryGeneration));
+        }
         audit.record("CICD_CONNECTION_APPROVED", actor, "PROVIDER_CONNECTION", conn.id.toString(),
                 Map.of("hostApproved", conn.hostApproved));
         return conn;
@@ -268,6 +277,17 @@ public class ProviderConnectionService {
             UserAccount actor, Long connectionId, String newSecret, String newWebhookSecret) {
         access.requireAdmin(actor, "rotate provider credentials");
         ProviderConnection conn = forChange(connectionId);
+        if (conn.providerType == ProviderType.DOCKER_REGISTRY) {
+            if (conn.status == ConnectionStatus.REVOKED || newSecret == null || newSecret.isBlank()
+                    || "ANONYMOUS".equals(conn.authType) || newSecret.length() > 16384) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Registry credential cannot be rotated");
+            }
+            conn.registryGeneration++;
+            conn.registryCredentialGeneration++;
+            conn.lastHealthStatus = HealthStatus.UNKNOWN;
+            conn.lastHealthCheckedAt = null;
+            conn.lastHealthMessage = null;
+        }
         if (conn.providerType == ProviderType.SONARQUBE) {
             if (conn.status == ConnectionStatus.REVOKED) {
                 throw new ResponseStatusException(HttpStatus.CONFLICT, "SonarQube connection revoked");
@@ -291,6 +311,10 @@ public class ProviderConnectionService {
         conn.credentialRotatedAt = LocalDateTime.now();
         conn = connections.save(conn);
 
+        if (conn.providerType == ProviderType.DOCKER_REGISTRY) {
+            audit.record("REGISTRY_CREDENTIAL_ROTATED", actor, "PROVIDER_CONNECTION", conn.id.toString(),
+                    Map.of("generation", conn.registryGeneration));
+        }
         audit.record("CICD_CONNECTION_CREDENTIAL_ROTATED", actor, "PROVIDER_CONNECTION", conn.id.toString(),
                 Map.of("providerType", conn.providerType.name()));
         return conn;
@@ -301,10 +325,18 @@ public class ProviderConnectionService {
         access.requireAdmin(actor, "revoke provider connections");
         ProviderConnection conn = forChange(connectionId);
         conn.status = ConnectionStatus.REVOKED;
+        if (conn.providerType == ProviderType.DOCKER_REGISTRY) {
+            conn.registryGeneration++;
+            conn.registryCredentialGeneration++;
+        }
         conn.encryptedCredentials = null;
         conn.encryptedWebhookSecret = null;
         conn = connections.save(conn);
 
+        if (conn.providerType == ProviderType.DOCKER_REGISTRY) {
+            audit.record("REGISTRY_CONNECTION_REVOKED", actor, "PROVIDER_CONNECTION", conn.id.toString(),
+                    Map.of("generation", conn.registryGeneration));
+        }
         audit.record("CICD_CONNECTION_REVOKED", actor, "PROVIDER_CONNECTION", conn.id.toString(),
                 Map.of("providerType", conn.providerType.name()));
         return conn;
@@ -313,6 +345,12 @@ public class ProviderConnectionService {
     @Transactional
     public ProviderConnection checkHealth(UserAccount actor, Long connectionId) {
         ProviderConnection conn = forChange(connectionId);
+        if (conn.providerType == ProviderType.DOCKER_REGISTRY) {
+            access.requireAdmin(actor, "check registry health");
+            if (conn.registryKind != null) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Use registry profile probe");
+            }
+        }
         if (conn.status == ConnectionStatus.REVOKED) {
             conn.lastHealthStatus = HealthStatus.UNHEALTHY;
             conn.lastHealthMessage = "Connection has been revoked";
@@ -408,6 +446,7 @@ public class ProviderConnectionService {
     private ProviderConnection forChange(Long id) {
         // Serialize SonarQube row updates so a concurrent health check cannot restore an older secret.
         connections.lockForChange(id, ProviderType.SONARQUBE);
+        connections.lockForChange(id, ProviderType.DOCKER_REGISTRY);
         return connections.findById(id)
                 .orElseThrow(() -> new ResponseStatusException(HttpStatus.NOT_FOUND, "Provider connection not found"));
     }

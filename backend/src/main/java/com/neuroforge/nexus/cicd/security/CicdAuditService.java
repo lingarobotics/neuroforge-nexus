@@ -20,12 +20,17 @@ public class CicdAuditService {
     }
 
     public void record(String action, UserAccount actor, String targetType, String targetId, Map<String, Object> metadata) {
+        record(action, actor, targetType, targetId, metadata, UUID.randomUUID().toString());
+    }
+
+    public void record(String action, UserAccount actor, String targetType, String targetId,
+                       Map<String, Object> metadata, String correlationId) {
         AuditLog log = new AuditLog();
         log.actor = actor;
         log.action = action;
         log.targetType = targetType;
         log.targetId = targetId;
-        log.correlationId = UUID.randomUUID().toString();
+        log.correlationId = correlationId;
         log.metadata = metadata;
         auditLogs.save(log);
     }

@@ -74,6 +74,7 @@ public class ContainerArtifactService {
     }
 
     public List<String> discoverRegistryRepositories(UserAccount actor, Long connectionId) {
+        access.requireAdmin(actor, "discover global registry catalog");
         ProviderConnection conn = connectionService.getRequiredActive(connectionId, ProviderType.DOCKER_REGISTRY);
         return registryClient.listCatalogRepositories(conn);
     }
@@ -101,6 +102,7 @@ public class ContainerArtifactService {
         ContainerRegistryClient.repositoryPath(imageRepository);
         Project project = access.requirePipelineConfigAuthority(actor, projectId);
         ProviderConnection conn = connectionService.getRequiredActive(registryConnectionId, ProviderType.DOCKER_REGISTRY);
+        if (conn.registryKind != null) access.requireAdmin(actor, "grant project access to registry repository");
         RepositoryIntegration repoIntegration = null;
         if (repositoryIntegrationId != null) {
             repoIntegration = repoIntegrations.findById(repositoryIntegrationId)
