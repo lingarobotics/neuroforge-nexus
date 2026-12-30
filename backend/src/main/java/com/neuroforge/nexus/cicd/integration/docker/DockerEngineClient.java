@@ -5,8 +5,11 @@ import com.neuroforge.nexus.cicd.domain.DockerEngineConnection.ConnectionType;
 import com.neuroforge.nexus.cicd.security.CredentialEncryptionService;
 import com.neuroforge.nexus.cicd.security.OutboundConnectionGuard;
 import java.net.URI;
+import java.time.Instant;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import javax.net.ssl.SSLContext;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.HttpStatus;
@@ -69,17 +72,130 @@ public class DockerEngineClient {
     }
 
     public List<Map<String, Object>> listContainers(DockerEngineConnection conn, boolean all) {
+        return listContainers(conn, "1.43", all);
+    }
+
+    public List<Map<String, Object>> listContainers(DockerEngineConnection conn, String apiVersion, boolean all) {
+        String ver = validateApiVersion(apiVersion);
         return client(conn).get()
-                .uri("/v1.43/containers/json?all={all}", all)
+                .uri("/v" + ver + "/containers/json?all={all}", all)
                 .retrieve()
                 .body(new ParameterizedTypeReference<>() {});
     }
 
     public List<Map<String, Object>> listImages(DockerEngineConnection conn) {
+        return listImages(conn, "1.43", false);
+    }
+
+    public List<Map<String, Object>> listImages(DockerEngineConnection conn, String apiVersion, boolean all) {
+        String ver = validateApiVersion(apiVersion);
         return client(conn).get()
-                .uri("/v1.43/images/json")
+                .uri("/v" + ver + "/images/json?all={all}", all)
                 .retrieve()
                 .body(new ParameterizedTypeReference<>() {});
+    }
+
+    public Map<String, Object> getInfo(DockerEngineConnection conn, String apiVersion) {
+        String ver = validateApiVersion(apiVersion);
+        return client(conn).get()
+                .uri("/v" + ver + "/info")
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+    }
+
+    public Map<String, Object> inspectContainer(DockerEngineConnection conn, String apiVersion, String containerId) {
+        String ver = validateApiVersion(apiVersion);
+        String safeId = validateDockerId(containerId, "container");
+        return client(conn).get()
+                .uri("/v" + ver + "/containers/{id}/json", safeId)
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+    }
+
+    public Map<String, Object> inspectImage(DockerEngineConnection conn, String apiVersion, String imageId) {
+        String ver = validateApiVersion(apiVersion);
+        String safeId = validateDockerId(imageId, "image");
+        return client(conn).get()
+                .uri("/v" + ver + "/images/{id}/json", safeId)
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+    }
+
+    public Map<String, Object> containerStats(DockerEngineConnection conn, String apiVersion, String containerId) {
+        String ver = validateApiVersion(apiVersion);
+        String safeId = validateDockerId(containerId, "container");
+        return client(conn).get()
+                .uri("/v" + ver + "/containers/{id}/stats?stream=false&one-shot=true", safeId)
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+    }
+
+    public Map<String, Object> systemDf(DockerEngineConnection conn, String apiVersion) {
+        String ver = validateApiVersion(apiVersion);
+        return client(conn).get()
+                .uri("/v" + ver + "/system/df")
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+    }
+
+    public List<Map<String, Object>> events(
+            DockerEngineConnection conn, String apiVersion, Instant since, Instant until) {
+        String ver = validateApiVersion(apiVersion);
+        long s = since != null ? since.getEpochSecond() : Instant.now().minusSeconds(30).getEpochSecond();
+        long u = until != null ? until.getEpochSecond() : Instant.now().getEpochSecond();
+        String raw = client(conn).get()
+                .uri("/v" + ver + "/events?since={since}&until={until}", s, u)
+                .retrieve()
+                .body(String.class);
+        if (raw == null || raw.isBlank()) {
+            return List.of();
+        }
+        List<Map<String, Object>> parsed = new ArrayList<>();
+        tools.jackson.databind.ObjectMapper mapper = new tools.jackson.databind.ObjectMapper();
+        for (String line : raw.split("\\r?\\n")) {
+            if (line.isBlank()) {
+                continue;
+            }
+            try {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> item = mapper.readValue(line, Map.class);
+                parsed.add(item);
+                if (parsed.size() >= 256) {
+                    break;
+                }
+            } catch (Exception ignored) {
+                // Skip malformed NDJSON event line
+            }
+        }
+        return parsed;
+    }
+
+    private static final Set<String> TESTED_API_VERSIONS = Set.of("1.43", "1.44", "1.45", "1.46", "1.47");
+
+    static String negotiateApiVersion(String apiVersion, String minApiVersion) {
+        int maxMinor = minor(apiVersion);
+        int minMinor = minApiVersion != null ? minor(minApiVersion) : 43;
+        for (int candidate = Math.min(maxMinor, 47); candidate >= Math.max(minMinor, 43); candidate--) {
+            String ver = "1." + candidate;
+            if (TESTED_API_VERSIONS.contains(ver)) {
+                return ver;
+            }
+        }
+        throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "No mutually supported Docker API version (>= 1.43)");
+    }
+
+    private static String validateApiVersion(String apiVersion) {
+        if (apiVersion == null || !TESTED_API_VERSIONS.contains(apiVersion)) {
+            return "1.43";
+        }
+        return apiVersion;
+    }
+
+    private static String validateDockerId(String id, String kind) {
+        if (id == null || id.isBlank() || !id.matches("(sha256:)?[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}")) {
+            throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Invalid Docker " + kind + " identifier");
+        }
+        return id;
     }
 
     public void validateStored(DockerEngineConnection conn) {
@@ -91,9 +207,13 @@ public class DockerEngineClient {
     static String compatibleVersion(Map<String, Object> version) {
         if (version == null || !(version.get("Version") instanceof String value) || value.isBlank()
                 || !value.matches("[a-zA-Z0-9.+_-]{1,100}")
-                || minor(version.get("ApiVersion")) < 43 || minor(version.get("MinAPIVersion")) > 43) {
-            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY, "Engine must support API 1.43");
+                || minor(version.get("ApiVersion")) < 43) {
+            throw new ResponseStatusException(HttpStatus.BAD_GATEWAY,
+                    "Engine API range is missing or unsupported");
         }
+        String apiVersion = version.get("ApiVersion") instanceof String api ? api : null;
+        String minApiVersion = version.get("MinAPIVersion") instanceof String minimum ? minimum : null;
+        negotiateApiVersion(apiVersion, minApiVersion);
         return value;
     }
 

@@ -63,7 +63,11 @@ class DockerEngineApprovalTest {
         assertEquals(403, assertThrows(ResponseStatusException.class, controller::restrictedOperation).getStatusCode().value());
         var image = DockerEngineService.image(Map.of("Id", "public", "Labels", "sensitive", "Config", "sensitive"));
         assertFalse(image.toString().contains("sensitive"));
-        assertThrows(ResponseStatusException.class, () -> DockerEngineClient.compatibleVersion(
+        assertEquals("29.0", DockerEngineClient.compatibleVersion(
                 Map.of("Version", "29.0", "ApiVersion", "1.57", "MinAPIVersion", "1.44")));
+        assertEquals("1.47", DockerEngineClient.negotiateApiVersion("1.57", "1.44"));
+        assertThrows(ResponseStatusException.class,
+                () -> DockerEngineClient.compatibleVersion(
+                        Map.of("Version", "29.0", "ApiVersion", "1.58", "MinAPIVersion", "1.48")));
     }
 }

@@ -31,6 +31,7 @@ class ManifestIntegrityTest {
         assertEquals("29.1", DockerEngineClient.compatibleVersion(Map.of(
                 "Version", "29.1", "ApiVersion", "1.57", "MinAPIVersion", "1.40")));
         assertThrows(org.springframework.web.server.ResponseStatusException.class, () ->
-                DockerEngineClient.compatibleVersion(Map.of("Version","1", "ApiVersion","1.44", "MinAPIVersion","1.44")));
+                DockerEngineClient.compatibleVersion(Map.of(
+                        "Version","29.1", "ApiVersion","1.58", "MinAPIVersion","1.48")));
     }
 }

@@ -4,6 +4,8 @@ import com.neuroforge.nexus.cicd.domain.CicdEnums.ConnectionStatus;
 import com.neuroforge.nexus.cicd.domain.CicdEnums.HealthStatus;
 import com.neuroforge.nexus.cicd.domain.DockerEngineConnection;
 import com.neuroforge.nexus.cicd.domain.DockerEngineConnection.ConnectionType;
+import com.neuroforge.nexus.cicd.domain.DockerEngineConnection.EndpointKind;
+import com.neuroforge.nexus.cicd.domain.DockerEngineConnection.EnvironmentClass;
 import com.neuroforge.nexus.cicd.repository.DockerEngineConnectionRepository;
 import com.neuroforge.nexus.cicd.security.CicdAccessService;
 import com.neuroforge.nexus.cicd.security.CicdAuditService;
@@ -11,6 +13,7 @@ import com.neuroforge.nexus.cicd.security.CredentialEncryptionService;
 import com.neuroforge.nexus.cicd.security.OutboundConnectionGuard;
 import com.neuroforge.nexus.domain.UserAccount;
 import java.net.URI;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.List;
 import java.util.Map;
@@ -59,6 +62,23 @@ public class DockerEngineService {
             String clientCert,
             String clientKey,
             boolean privateHost) {
+        return register(actor, name, endpointUrl, connectionType, tlsEnabled, caCert, clientCert, clientKey,
+                privateHost, null, null);
+    }
+
+    @Transactional
+    public DockerEngineConnection register(
+            UserAccount actor,
+            String name,
+            String endpointUrl,
+            ConnectionType connectionType,
+            boolean tlsEnabled,
+            String caCert,
+            String clientCert,
+            String clientKey,
+            boolean privateHost,
+            EnvironmentClass environmentClass,
+            EndpointKind endpointKind) {
         access.requireAdmin(actor, "register Docker Engine connections");
         if (connections.findByName(name.trim()).isPresent()) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "A Docker Engine connection with this name already exists");
@@ -73,6 +93,8 @@ public class DockerEngineService {
         conn.endpointUrl = validated.toString();
         conn.connectionType = effectiveType;
         conn.tlsEnabled = tlsEnabled;
+        conn.environmentClass = environmentClass != null ? environmentClass : EnvironmentClass.OTHER;
+        conn.endpointKind = endpointKind != null ? endpointKind : EndpointKind.REMOTE_ENGINE;
         conn.encryptedCaCert = encryption.encrypt(caCert);
         conn.encryptedClientCert = encryption.encrypt(clientCert);
         conn.encryptedClientKey = encryption.encrypt(clientKey);
@@ -82,7 +104,9 @@ public class DockerEngineService {
         conn.createdBy = actor;
         conn = connections.save(conn);
         audit.record("DOCKER_ENGINE_REGISTERED", actor, "DOCKER_ENGINE", conn.id.toString(),
-                Map.of("connectionType", conn.connectionType.name(), "status", conn.status.name()));
+                Map.of("connectionType", conn.connectionType.name(),
+                        "endpointKind", conn.endpointKind.name(),
+                        "status", conn.status.name()));
         return conn;
     }
 
@@ -152,8 +176,24 @@ public class DockerEngineService {
         try {
             Map<String, Object> version = engineClient.getVersion(conn);
             conn.engineVersion = DockerEngineClient.compatibleVersion(version);
+            if (version.get("ApiVersion") instanceof String av) {
+                conn.apiVersion = av;
+            }
+            if (version.get("MinAPIVersion") instanceof String mav) {
+                conn.minimumApiVersion = mav;
+            }
+            if (conn.apiVersion != null) {
+                conn.negotiatedApiVersion = DockerEngineClient.negotiateApiVersion(conn.apiVersion, conn.minimumApiVersion);
+            }
+            if (version.get("Os") instanceof String os) {
+                conn.operatingSystem = os;
+            }
+            if (version.get("Arch") instanceof String arch) {
+                conn.architecture = arch;
+            }
             conn.lastHealthStatus = HealthStatus.HEALTHY;
             conn.lastHealthMessage = "Docker Engine reachable";
+            conn.lastSuccessfulHealthAt = Instant.now();
         } catch (Exception ex) {
             conn.lastHealthStatus = HealthStatus.UNHEALTHY;
             conn.lastHealthMessage = "Health check failed: " + ex.getClass().getSimpleName();

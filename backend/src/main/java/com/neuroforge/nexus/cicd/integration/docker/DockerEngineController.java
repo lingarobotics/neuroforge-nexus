@@ -3,6 +3,8 @@ package com.neuroforge.nexus.cicd.integration.docker;
 import com.neuroforge.nexus.api.ApiModels.ApiResponse;
 import com.neuroforge.nexus.cicd.domain.DockerEngineConnection;
 import com.neuroforge.nexus.cicd.domain.DockerEngineConnection.ConnectionType;
+import com.neuroforge.nexus.cicd.domain.DockerEngineConnection.EndpointKind;
+import com.neuroforge.nexus.cicd.domain.DockerEngineConnection.EnvironmentClass;
 import com.neuroforge.nexus.domain.UserAccount;
 import com.neuroforge.nexus.security.AccessService;
 import jakarta.validation.Valid;
@@ -52,7 +54,9 @@ public class DockerEngineController {
                 request.caCert(),
                 request.clientCert(),
                 request.clientKey(),
-                request.privateHost());
+                request.privateHost(),
+                request.environmentClass(),
+                request.endpointKind());
         return response("Docker Engine registered", DockerEngineDto.from(conn));
     }
 
@@ -139,7 +143,9 @@ public class DockerEngineController {
             @jakarta.validation.constraints.Size(max = 65536) String caCert,
             @jakarta.validation.constraints.Size(max = 65536) String clientCert,
             @jakarta.validation.constraints.Size(max = 65536) String clientKey,
-            boolean privateHost) {
+            boolean privateHost,
+            EnvironmentClass environmentClass,
+            EndpointKind endpointKind) {
         @Override
         public String toString() {
             return "RegisterDockerEngineRequest[name=" + name + ", endpointUrl=" + endpointUrl + ", certs=[REDACTED]]";
@@ -172,7 +178,13 @@ public class DockerEngineController {
             String lastHealthStatus,
             String lastHealthMessage,
             LocalDateTime lastHealthCheckedAt,
-            String engineVersion) {
+            String engineVersion,
+            String environmentClass,
+            String endpointKind,
+            boolean monitoringEnabled,
+            String monitoringStatus,
+            String negotiatedApiVersion,
+            Instant certificateExpiresAt) {
         public static DockerEngineDto from(DockerEngineConnection c) {
             return new DockerEngineDto(
                     c.id,
@@ -187,7 +199,13 @@ public class DockerEngineController {
                     c.lastHealthStatus.name(),
                     c.lastHealthMessage,
                     c.lastHealthCheckedAt,
-                    c.engineVersion);
+                    c.engineVersion,
+                    c.environmentClass != null ? c.environmentClass.name() : "OTHER",
+                    c.endpointKind != null ? c.endpointKind.name() : "REMOTE_ENGINE",
+                    c.monitoringEnabled,
+                    c.monitoringStatus != null ? c.monitoringStatus.name() : "DISABLED",
+                    c.negotiatedApiVersion,
+                    c.certificateExpiresAt);
         }
     }
 }
