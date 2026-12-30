@@ -1,248 +1,54 @@
-
+// Configure this trusted SCM job as NeuroForge-Code-Analysis, on the approved branch.
 pipeline {
-    agent {
-        label 'neuroforge-m2'
-    }
-
-    options {
-        timestamps()
-        skipDefaultCheckout(true)
-        disableConcurrentBuilds()
-        timeout(time: 45, unit: 'MINUTES')
-    }
-
+    agent { label 'neuroforge-m2' }
+    options { skipDefaultCheckout(true); timeout(time: 45, unit: 'MINUTES') }
     parameters {
-        string(
-            name: 'NEUROFORGE_CORRELATION_UUID',
-            defaultValue: '',
-            description: 'NeuroForge BuildAttempt correlation UUID'
-        )
-
-        string(
-            name: 'REVISION',
-            defaultValue: '',
-            description: 'Exact 40-character Git commit SHA approved for analysis'
-        )
+        string(name: 'NEUROFORGE_CORRELATION_UUID', defaultValue: '')
+        string(name: 'REVISION', defaultValue: '')
     }
-
-    environment {
-        SONAR_HOST_URL = 'http://nexus-sonarqube:9000'
-        SONAR_PROJECT_KEY = 'neuroforge-nexus'
-    }
-
     stages {
-
-        stage('Validate and checkout approved revision') {
+        stage('Check revision') {
             steps {
                 checkout scm
-
                 sh '''
-                    set -eu
-
-                    printf '%s' "$NEUROFORGE_CORRELATION_UUID" |
-                      grep -Eq '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'
-
-                    printf '%s' "$REVISION" |
-                      grep -Eq '^[a-f0-9]{40}$'
-
-                    git fetch --no-tags origin \
-                      +refs/heads/main:refs/remotes/origin/main
-
-                    git cat-file -e "$REVISION^{commit}"
-
-                    git merge-base --is-ancestor \
-                      "$REVISION" refs/remotes/origin/main
-
-                    git checkout --detach "$REVISION"
-
+                    set +x
                     test "$(git rev-parse HEAD)" = "$REVISION"
-
-                    echo "Approved main revision validated."
+                    node -e 'if (!/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(process.env.NEUROFORGE_CORRELATION_UUID)) process.exit(1)'
                 '''
             }
         }
-
-        stage('Run backend tests and coverage') {
-            steps {
-                sh '''
-                    set -eu
-
-                    mvn -B -ntp \
-                      -f backend/pom.xml \
-                      clean test \
-                      org.jacoco:jacoco-maven-plugin:0.8.16:report
-                '''
-            }
+        stage('Analysis inputs') {
+            steps { sh 'mvn -B -ntp -f backend/pom.xml clean test org.jacoco:jacoco-maven-plugin:0.8.16:report' }
         }
-
-        stage('Submit SonarQube analysis') {
+        stage('Submit and archive') {
             steps {
                 dir('backend') {
-                    withCredentials([
-                        string(
-                            credentialsId: 'sonarqube-token',
-                            variable: 'SONAR_TOKEN'
-                        )
-                    ]) {
+                    withCredentials([string(credentialsId: 'sonarqube-token', variable: 'SONAR_TOKEN')]) {
                         sh '''
-                            set -eu
                             set +x
-
-                            test -n "$SONAR_HOST_URL"
-                            test -n "$SONAR_PROJECT_KEY"
-                            test -n "$SONAR_TOKEN"
-
-                            mvn -B -ntp \
-                              org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar \
-                              -Dsonar.host.url="$SONAR_HOST_URL" \
-                              -Dsonar.projectKey="$SONAR_PROJECT_KEY"
+                            test -n "$SONAR_HOST_URL" && test -n "$SONAR_PROJECT_KEY" || exit 1
+                            mvn -B -ntp org.sonarsource.scanner.maven:sonar-maven-plugin:5.9.0.7382:sonar -Dsonar.host.url="$SONAR_HOST_URL" -Dsonar.projectKey="$SONAR_PROJECT_KEY"
                         '''
                     }
+                    sh '''
+                        set +x
+                        export SCM_URL="$(git remote get-url origin)"
+                        node <<'NODE'
+const fs = require('fs'), env = process.env;
+const repo = env.SCM_URL.match(/^(?:https:[/][/]github[.]com[/]|ssh:[/][/]git@github[.]com[/]|git@github[.]com:)([a-zA-Z0-9]+(?:-[a-zA-Z0-9]+)*[/](?![.]+(?:[.]git)?$|[.]git$)[a-zA-Z0-9_.-]+)$/);
+if (!repo) throw Error('Unrecognized repository');
+const data = Object.fromEntries(fs.readFileSync('target/sonar/report-task.txt','utf8').trim().split(String.fromCharCode(10)).map(l => l.trim().split('=')));
+if (!data.ceTaskId || !data.serverUrl || !data.projectKey) throw Error('Incomplete scanner evidence');
+const body = JSON.stringify({provider:'JENKINS', correlation:env.NEUROFORGE_CORRELATION_UUID,
+ repository:repo[1].replace(/[.]git$/, ''), revision:env.REVISION, execution:env.BUILD_NUMBER,
+ attempt:'1', task:data.ceTaskId, server:data.serverUrl, key:data.projectKey});
+if (Buffer.byteLength(body)>8192) throw Error('Evidence too large');
+fs.writeFileSync('sonar.json',body);
+NODE
+                    '''
+                    archiveArtifacts artifacts: 'sonar.json', allowEmptyArchive: false
                 }
             }
-        }
-
-        stage('Generate execution evidence') {
-            steps {
-                script {
-                    def scmUrl = sh(
-                        script: 'git remote get-url origin',
-                        returnStdout: true
-                    ).trim()
-
-                    def repository = null
-
-                    if (scmUrl.startsWith('https://github.com/')) {
-                        repository = scmUrl.substring(
-                            'https://github.com/'.length()
-                        )
-                    } else if (scmUrl.startsWith('http://github.com/')) {
-                        repository = scmUrl.substring(
-                            'http://github.com/'.length()
-                        )
-                    } else if (scmUrl.startsWith('git@github.com:')) {
-                        repository = scmUrl.substring(
-                            'git@github.com:'.length()
-                        )
-                    } else if (scmUrl.startsWith('ssh://git@github.com/')) {
-                        repository = scmUrl.substring(
-                            'ssh://git@github.com/'.length()
-                        )
-                    } else {
-                        error('Unrecognized GitHub repository URL.')
-                    }
-
-                    if (repository.endsWith('.git')) {
-                        repository = repository.substring(
-                            0,
-                            repository.length() - 4
-                        )
-                    }
-
-                    int separator = repository.indexOf('/')
-
-                    if (
-                        separator <= 0 ||
-                        separator != repository.lastIndexOf('/') ||
-                        separator == repository.length() - 1
-                    ) {
-                        error('Invalid GitHub repository path.')
-                    }
-
-                    def owner = repository.substring(0, separator)
-                    def repositoryName = repository.substring(separator + 1)
-
-                    if (
-                        !owner.matches('[A-Za-z0-9-]+') ||
-                        !repositoryName.matches('[A-Za-z0-9._-]+')
-                    ) {
-                        error('Invalid GitHub repository name.')
-                    }
-
-                    def reportPath =
-                        'backend/target/sonar/report-task.txt'
-
-                    if (!fileExists(reportPath)) {
-                        error('SonarQube scanner report-task.txt not found.')
-                    }
-
-                    def taskProperties = [:]
-
-                    readFile(reportPath).readLines().each { line ->
-                        def propertySeparator = line.indexOf('=')
-
-                        if (propertySeparator > 0) {
-                            def key = line.substring(
-                                0,
-                                propertySeparator
-                            ).trim()
-
-                            def value = line.substring(
-                                propertySeparator + 1
-                            ).trim()
-
-                            taskProperties[key] = value
-                        }
-                    }
-
-                    ['ceTaskId', 'serverUrl', 'projectKey'].each { key ->
-                        if (!taskProperties[key]) {
-                            error("Missing SonarQube property: ${key}")
-                        }
-                    }
-
-                    if (
-                        taskProperties.projectKey !=
-                        env.SONAR_PROJECT_KEY
-                    ) {
-                        error('SonarQube project key mismatch.')
-                    }
-
-                    def evidence = [
-                        provider    : 'JENKINS',
-                        correlation : env.NEUROFORGE_CORRELATION_UUID,
-                        repository  : repository,
-                        revision    : env.REVISION,
-                        execution   : env.BUILD_NUMBER,
-                        attempt     : '1',
-                        task        : taskProperties.ceTaskId,
-                        server      : taskProperties.serverUrl,
-                        key         : taskProperties.projectKey
-                    ]
-
-                    def evidenceJson =
-                        groovy.json.JsonOutput.toJson(evidence)
-
-                    if (evidenceJson.getBytes('UTF-8').length > 8192) {
-                        error('Execution evidence exceeds 8192 bytes.')
-                    }
-
-                    writeFile(
-                        file: 'backend/sonar.json',
-                        text: evidenceJson
-                    )
-                }
-
-                archiveArtifacts(
-                    artifacts: 'backend/sonar.json',
-                    allowEmptyArchive: false,
-                    fingerprint: true
-                )
-            }
-        }
-    }
-
-    post {
-        success {
-            echo 'Standalone SonarQube analysis completed successfully.'
-        }
-
-        failure {
-            echo 'Standalone SonarQube analysis failed.'
-        }
-
-        always {
-            echo "Analysis execution: ${env.BUILD_NUMBER}"
         }
     }
 }

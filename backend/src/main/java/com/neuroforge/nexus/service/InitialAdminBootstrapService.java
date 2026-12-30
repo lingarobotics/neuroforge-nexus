@@ -1,5 +1,7 @@
 package com.neuroforge.nexus.service;
 
+import com.neuroforge.nexus.util.TrailingSlash;
+
 import com.neuroforge.nexus.domain.AppRole;
 import com.neuroforge.nexus.domain.CredentialStatus;
 import com.neuroforge.nexus.domain.EmploymentStatus;
@@ -55,7 +57,7 @@ public class InitialAdminBootstrapService {
         this.initialAdminName = initialAdminName.trim();
         this.existingInitialAdminSubject = existingInitialAdminSubject.trim();
         this.publicClientId = publicClientId;
-        this.frontendUrl = frontendUrl.replaceAll("/+$", "");
+        this.frontendUrl = TrailingSlash.remove(frontendUrl);
     }
 
     public UserAccount bootstrapInitialAdmin() {

@@ -1,0 +1,8 @@
+:host { display: block; min-width: 0; }
+section { margin-top: 1rem; border-left: .2rem solid var(--color-accent); padding-left: 1rem; }
+button[aria-pressed=true] { background: var(--color-ink); color: white; }
+.trend { overflow-x: auto; }
+table { border-collapse: collapse; width: 100%; font-variant-numeric: tabular-nums; }
+th, td { padding: .6rem; border-bottom: 1px solid #cbd5e1; text-align: right; overflow-wrap: normal; }
+th:first-child { text-align: left; min-width: 10rem; }
+tbody tr:nth-child(odd) { background: #f5f7fa; }

@@ -75,6 +75,9 @@ public class TaskKafkaOutboxWorker {
                 continue;
             }
             publishSingle(candidate.id, kafkaTemplate);
+            if (Thread.currentThread().isInterrupted()) {
+                break;
+            }
         }
     }
 
@@ -98,25 +101,32 @@ public class TaskKafkaOutboxWorker {
                 current.lockedAt = null;
                 outboxEvents.save(current);
             });
+        } catch (InterruptedException exception) {
+            Thread.currentThread().interrupt();
+            recordFailure(outboxId, event, attemptTime, exception);
         } catch (Exception exception) {
-            logger.warn("Failed to publish Kafka task event eventId={} type={} taskId={}: {}",
-                    event.eventId, event.eventType, event.taskId, exception.getMessage());
-            transactions.executeWithoutResult(status -> {
-                KafkaOutboxEvent current = outboxEvents.findById(outboxId).orElseThrow();
-                current.attempts += 1;
-                current.lastAttemptAt = attemptTime;
-                current.lastError = truncate(exception.getMessage(), 1000);
-                current.lockedBy = null;
-                current.lockedAt = null;
-                if (current.attempts >= current.maxAttempts) {
-                    current.status = KafkaOutboxStatus.FAILED;
-                } else {
-                    current.status = KafkaOutboxStatus.PENDING;
-                    current.nextAttemptAt = attemptTime.plusSeconds(retryCooldownSeconds);
-                }
-                outboxEvents.save(current);
-            });
+            recordFailure(outboxId, event, attemptTime, exception);
         }
+    }
+
+    private void recordFailure(Long outboxId, KafkaOutboxEvent event, LocalDateTime attemptTime, Exception exception) {
+        logger.warn("Failed to publish Kafka task event eventId={} type={} taskId={}: {}",
+                event.eventId, event.eventType, event.taskId, exception.getMessage());
+        transactions.executeWithoutResult(status -> {
+            KafkaOutboxEvent current = outboxEvents.findById(outboxId).orElseThrow();
+            current.attempts += 1;
+            current.lastAttemptAt = attemptTime;
+            current.lastError = truncate(exception.getMessage(), 1000);
+            current.lockedBy = null;
+            current.lockedAt = null;
+            if (current.attempts >= current.maxAttempts) {
+                current.status = KafkaOutboxStatus.FAILED;
+            } else {
+                current.status = KafkaOutboxStatus.PENDING;
+                current.nextAttemptAt = attemptTime.plusSeconds(retryCooldownSeconds);
+            }
+            outboxEvents.save(current);
+        });
     }
 
     static String toJson(Map<String, Object> payload) {

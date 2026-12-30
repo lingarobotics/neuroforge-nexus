@@ -1,3 +1,4 @@
+
 services:
   # --------------------------------------------------------------------------
   # PostgreSQL - durable business database
@@ -23,8 +24,7 @@ services:
       - nexus-network
 
   # --------------------------------------------------------------------------
-  # Keycloak - Identity Provider (OpenID Connect)
-  # Port 8080 (reserved for Keycloak; backend uses 8081)
+  # Keycloak - Identity Provider
   # --------------------------------------------------------------------------
   keycloak:
     image: neuroforge-keycloak:26.0.7-brevo
@@ -70,6 +70,9 @@ services:
       retries: 20
       start_period: 60s
 
+  # --------------------------------------------------------------------------
+  # Keycloak Bootstrap
+  # --------------------------------------------------------------------------
   keycloak-bootstrap:
     image: quay.io/keycloak/keycloak:26.0.7
     container_name: nexus-keycloak-bootstrap
@@ -90,7 +93,7 @@ services:
     restart: "no"
 
   # --------------------------------------------------------------------------
-  # Apache Kafka (KRaft single-node broker for Milestone 2 task events)
+  # Apache Kafka
   # --------------------------------------------------------------------------
   kafka:
     image: apache/kafka:3.9.0
@@ -103,7 +106,7 @@ services:
       KAFKA_LISTENERS: PLAINTEXT://:9092,CONTROLLER://:9093
       KAFKA_ADVERTISED_LISTENERS: PLAINTEXT://localhost:${KAFKA_PORT:-9092}
       KAFKA_CONTROLLER_LISTENER_NAMES: CONTROLLER
-      KAFKA_LISTENER_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
+      KAFKA_SECURITY_PROTOCOL_MAP: CONTROLLER:PLAINTEXT,PLAINTEXT:PLAINTEXT
       KAFKA_CONTROLLER_QUORUM_VOTERS: 1@localhost:9093
       KAFKA_OFFSETS_TOPIC_REPLICATION_FACTOR: 1
       KAFKA_TRANSACTION_STATE_LOG_REPLICATION_FACTOR: 1
@@ -121,9 +124,120 @@ services:
       retries: 10
       start_period: 30s
 
+  # --------------------------------------------------------------------------
+  # SonarQube PostgreSQL - isolated database
+  # --------------------------------------------------------------------------
+  sonarqube-db:
+    image: postgres:16-alpine
+    container_name: nexus-sonarqube-db
+    profiles: ["cicd-tools"]
+    environment:
+      POSTGRES_DB: ${SONARQUBE_DB:-sonar}
+      POSTGRES_USER: ${SONARQUBE_DB_USER:-sonar}
+      POSTGRES_PASSWORD: ${SONARQUBE_DB_PASSWORD:?Set SONARQUBE_DB_PASSWORD in .env}
+    volumes:
+      - nexus-sonarqube-db-data-v26:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${SONARQUBE_DB_USER:-sonar} -d ${SONARQUBE_DB:-sonar}"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - nexus-network
+
+  # --------------------------------------------------------------------------
+  # SonarQube Community Build 26.12
+  # --------------------------------------------------------------------------
+  sonarqube:
+    image: sonarqube:26.12.0.136340-community
+    container_name: nexus-sonarqube
+    profiles: ["cicd-tools"]
+    ports:
+      - "${SONARQUBE_PORT:-9000}:9000"
+    environment:
+      SONAR_JDBC_URL: jdbc:postgresql://sonarqube-db:5432/${SONARQUBE_DB:-sonar}
+      SONAR_JDBC_USERNAME: ${SONARQUBE_DB_USER:-sonar}
+      SONAR_JDBC_PASSWORD: ${SONARQUBE_DB_PASSWORD:?Set SONARQUBE_DB_PASSWORD in .env}
+    volumes:
+      - nexus-sonarqube-data-v26:/opt/sonarqube/data
+      - nexus-sonarqube-extensions-v26:/opt/sonarqube/extensions
+      - nexus-sonarqube-logs-v26:/opt/sonarqube/logs
+    depends_on:
+      sonarqube-db:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -fsS --max-time 5 http://localhost:9000/api/system/status | grep -Eq '\"status\"[[:space:]]*:[[:space:]]*\"UP\"' || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 120s
+    networks:
+      - nexus-network
+
+  # --------------------------------------------------------------------------
+  # Jenkins Controller
+  # --------------------------------------------------------------------------
+  jenkins:
+    image: jenkins/jenkins:lts-jdk21
+    container_name: nexus-jenkins
+    profiles: ["cicd-tools"]
+    ports:
+      - "${JENKINS_PORT:-8085}:8080"
+    volumes:
+      - nexus-jenkins-home:/var/jenkins_home
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8080/login || exit 1"]
+      interval: 20s
+      timeout: 10s
+      retries: 15
+      start_period: 60s
+    networks:
+      - nexus-network
+
+  # --------------------------------------------------------------------------
+  # Jenkins Build Agent - Java 25 / Maven / Node.js 22
+  # --------------------------------------------------------------------------
+  jenkins-agent:
+    image: neuroforge-jenkins-agent:java25-maven-node22
+    build:
+      context: .
+      dockerfile: jenkins-agent/Dockerfile
+    container_name: nexus-jenkins-agent
+    profiles: ["cicd-tools"]
+    environment:
+      JENKINS_URL: http://jenkins:8080
+      JENKINS_AGENT_NAME: ${JENKINS_AGENT_NAME}
+      JENKINS_SECRET: ${JENKINS_AGENT_SECRET:?Set JENKINS_AGENT_SECRET in .env}
+      JENKINS_AGENT_WORKDIR: /home/jenkins/agent
+      JENKINS_WEB_SOCKET: "true"
+    depends_on:
+      jenkins:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - nexus-network
+
+# --------------------------------------------------------------------------
+# Persistent volumes
+# --------------------------------------------------------------------------
 volumes:
   nexus-postgres-data:
   nexus-kafka-data:
+
+  # Original SonarQube volumes retained for rollback
+  nexus-sonarqube-db-data:
+  nexus-sonarqube-data:
+  nexus-sonarqube-extensions:
+  nexus-sonarqube-logs:
+
+  # New SonarQube 26.12 volumes
+  nexus-sonarqube-db-data-v26:
+  nexus-sonarqube-data-v26:
+  nexus-sonarqube-extensions-v26:
+  nexus-sonarqube-logs-v26:
+
+  # Jenkins data retained
+  nexus-jenkins-home:
 
 networks:
   nexus-network:

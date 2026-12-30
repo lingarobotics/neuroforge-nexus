@@ -194,8 +194,16 @@ class SprintAndTaskWorkflowTest {
 
     @Test
     void dashboardCalculatesMetricsSafelyForEmptyAndPopulatedSprints() {
+        clock = Clock.fixed(Instant.now(), ZoneOffset.UTC);
+        TaskEventOutboxService outboxService = new TaskEventOutboxService(
+                outboxEvents, clock, "neuroforge.task.events", 5);
+        sprintService = new SprintService(sprints, projects, memberships, tasks, auditLogs, clock);
+        taskService = new TaskService(
+                tasks, history, sprintService, projects, memberships, users, outboxService, auditLogs, clock);
+        dashboardService = new SprintDashboardService(sprintService, sprints, tasks, history, clock);
+        LocalDate today = LocalDate.now(clock);
         SprintDto emptySprint = sprintService.create(admin, project.id, new CreateSprintRequest(
-                "Empty Sprint", "No tasks yet", LocalDate.of(2026, 12, 1), LocalDate.of(2026, 12, 14)));
+                "Empty Sprint", "No tasks yet", today.minusDays(3), today.plusDays(10)));
 
         SprintDashboardDto emptyDash = dashboardService.getDashboard(admin, emptySprint.id());
         assertEquals(0, emptyDash.totalTasks());
@@ -215,7 +223,7 @@ class SprintAndTaskWorkflowTest {
 
         // Complete another sprint to verify completedSprintsCount
         SprintDto oldSprint = sprintService.create(pm, project.id, new CreateSprintRequest(
-                "Sprint 0", "Bootstrap", LocalDate.of(2026, 11, 10), LocalDate.of(2026, 11, 24)));
+                "Sprint 0", "Bootstrap", today.minusDays(25), today.minusDays(11)));
         sprintService.update(pm, oldSprint.id(), new UpdateSprintRequest(null, null, null, null, SprintStatus.COMPLETED));
 
         SprintDashboardDto populated = dashboardService.getDashboard(pm, emptySprint.id());

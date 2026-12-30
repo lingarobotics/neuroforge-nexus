@@ -15,6 +15,7 @@ import com.neuroforge.nexus.repository.AdminTransferRequestRepository;
 import com.neuroforge.nexus.repository.AuditLogRepository;
 import com.neuroforge.nexus.repository.InitialAdminRegistrationRepository;
 import com.neuroforge.nexus.repository.UserRepository;
+import com.neuroforge.nexus.util.TrailingSlash;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
@@ -23,6 +24,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
 import java.util.Base64;
 import java.util.List;
 import java.util.Map;
@@ -72,7 +74,7 @@ public class AdminTransferService {
         this.keycloak = keycloak;
         this.tokenCipher = tokenCipher;
         this.clock = clock;
-        this.frontendUrl = frontendUrl.replaceAll("/+$", "");
+        this.frontendUrl = TrailingSlash.remove(frontendUrl);
         this.publicClientId = publicClientId;
     }
 
@@ -163,7 +165,8 @@ public class AdminTransferService {
             }
         }
 
-        long remainingSeconds = Duration.between(LocalDateTime.now(clock), transfer.expiresAt).getSeconds();
+        long remainingSeconds = Duration.between(
+                clock.instant(), transfer.expiresAt.toInstant(ZoneOffset.UTC)).getSeconds();
         if (remainingSeconds <= 0) {
             throw invalidInvitation();
         }

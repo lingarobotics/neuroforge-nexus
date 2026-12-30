@@ -1,0 +1,105 @@
+<h1>Code Analysis</h1>
+<p>Run a scan without publishing an image or deploying the application.</p>
+<div class="controls">
+  <label>Project
+    <select [(ngModel)]="project" (ngModelChange)="changeProject()" [disabled]="busy">
+      @for (p of projects; track p.id) { <option [ngValue]="p.id">{{ p.name }}</option> }
+    </select>
+  </label>
+  <button class="btn btn-outline" [disabled]="loading || busy" (click)="project ? load() : loadProjects()">Refresh</button>
+  <a routerLink="/cicd">CI/CD Hub</a>
+</div>
+@if (error) { <p role="alert">{{ error }}</p> }
+@if (message || loading || busy) { <p role="status">{{ busy ? 'Submitting...' : loading ? 'Retrieving analysis records...' : message }}</p> }
+@if (!error && !loading && !project) { <p>No active projects available.</p> }
+@if (!error && !loading && project) {
+  @if (admin) {
+    <app-provider-settings type="SONARQUBE" [connections]="connections" (changed)="load(true)" />
+  }
+  @if (!connections.length) { <p>Configure a SonarQube connection to begin.</p> }
+  @if (operator) {
+    <section class="card">
+      <h2>Independent analysis</h2>
+      <div class="controls">
+        <label>Source repository
+          <select [(ngModel)]="repo" (ngModelChange)="pipeline = mapping = 0; clearMetrics()">
+            <option [ngValue]="0">Choose repository</option>
+            @for (r of repositories; track r.id) { <option [ngValue]="r.id">{{ r.fullName }}</option> }
+          </select>
+        </label>
+        <label>SonarQube project
+          <select [(ngModel)]="mapping" (ngModelChange)="pipeline = 0; clearMetrics()">
+            <option [ngValue]="0">Choose mapping</option>
+            @for (a of mappings; track a.id) {
+              @if (a.repositoryIntegrationId === repo && a.status === 'ACTIVE') {
+                <option [ngValue]="a.id">{{ a.sonarProjectKey }}</option>
+              }
+            }
+          </select>
+        </label>
+        <label>Approved provider, job and branch
+          <select [(ngModel)]="pipeline">
+            <option [ngValue]="0">Choose analysis job</option>
+            @for (p of choices; track p.id) {
+              <option [ngValue]="p.id">{{ p.executionProvider }} · {{ p.name }} · {{ p.branch }}</option>
+            }
+          </select>
+        </label>
+        <button class="btn btn-primary" [disabled]="!pipeline || busy" (click)="start()">Run analysis</button>
+      </div>
+      @if (mapping && !choices.length) {
+        <p>Configure and approve an analysis-only pipeline for this mapping in the <a routerLink="/cicd">CI/CD Hub</a>.</p>
+      }
+      <details>
+        <summary>Associate the selected repository</summary>
+        <div class="controls">
+          <label>Active server
+            <select [(ngModel)]="server">
+              <option [ngValue]="0">Choose server</option>
+              @for (c of connections; track c.id) {
+                @if (c.status === 'ACTIVE') { <option [ngValue]="c.id">{{ c.name }}</option> }
+              }
+            </select>
+          </label>
+          <label>SonarQube project key<input [(ngModel)]="key" maxlength="255"></label>
+          <button class="btn btn-outline" [disabled]="busy || !server || !repo || !key.trim()" (click)="associate()">Associate</button>
+        </div>
+      </details>
+    </section>
+  }
+  <section class="card">
+    <h2>Independent runs</h2>
+    @for (r of runs; track r.id) {
+      <article>
+        <strong>#{{ r.id }} · {{ r.sonarProjectKey }}</strong> <span class="badge">{{ r.status }}</span>
+        <p>{{ r.branch }} · {{ r.commitSha }} · {{ r.startedAt | date:'medium' }}</p>
+        <p>Attempt {{ r.executionAttemptId ?? 'unknown' }} - Compute Engine task ID: {{ r.ceTaskId ?? 'Not recorded' }}</p>
+        @if (r.failureMessage) { <p role="alert">{{ r.failureMessage }}</p> }
+        @if (r.status === 'COMPLETED' && r.analysisId) {
+          <button class="btn btn-outline" [attr.aria-expanded]="reportRun === r.id"
+                  (click)="reportRun = reportRun === r.id ? null : r.id">
+            {{ reportRun === r.id ? 'Close report' : 'View report' }} #{{ r.id }}
+          </button>
+          @if (reportRun === r.id) { <app-analysis-report [run]="r" /> }
+        }
+      </article>
+    } @empty { <p>No independent runs recorded for this project.</p> }
+  </section>
+  <section class="card">
+    <h2>Quality gates</h2>
+    @for (s of results; track s.id) {
+      <article>
+        <strong>{{ s.sonarProjectKey }}</strong> · {{ s.triggerSource === 'STANDALONE' ? 'Independent run #' + s.codeAnalysisRunId : 'Build attempt #' + s.buildAttemptId }}
+        <p>Processing {{ s.lifecycleStatus }} - Gate <strong>{{ s.qualityGateStatus }}</strong> - Analysis {{ s.analysisId ?? 'pending' }}</p>
+        @if (s.errorMessage) { <p role="alert">{{ s.errorMessage }}</p> }
+      </article>
+    } @empty { <p>No analysis results yet.</p> }
+    <h3>Current project measures</h3>
+    <div class="controls">
+      @for (a of mappings; track a.id) {
+        <button class="btn btn-outline" (click)="measures(a.id)">{{ a.sonarProjectKey }}</button>
+      }
+    </div>
+    @for (m of metrics; track m.metric) { <p>{{ m.metric }} · {{ m.value }}</p> }
+  </section>
+}

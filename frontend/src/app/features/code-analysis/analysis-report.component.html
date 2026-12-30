@@ -1,0 +1,93 @@
+<section [attr.aria-label]="'SonarQube report for run ' + run.id">
+  <h3>Analysis #{{ run.id }} · {{ run.branch }}</h3>
+  <p>Completed {{ run.completedAt | date:'medium' }} · Analysis ID <code>{{ run.analysisId }}</code></p>
+  <div class="controls" role="group" aria-label="Report sections">
+    @for (tab of sections; track tab.id) {
+      <button class="btn btn-outline" (click)="load(tab.id)"
+              [attr.aria-pressed]="section === tab.id || (tab.id === 'FILES' && section === 'LINES')">{{ tab.label }}</button>
+    }
+  </div>
+  @if (section === 'GATE') {
+    <p>Conditions evaluated for this analysis.</p>
+  } @else if (section === 'HISTORY') {
+    <p>Project measures by SonarQube analysis time. A dash means no value was reported.</p>
+  } @else {
+    <p>Current SonarQube project data. It can change after run #{{ run.id }}.</p>
+  }
+  @if (section === 'LINES') {
+    <button class="btn btn-outline" (click)="load('FILES', page)">Back to files</button>
+    <h3>{{ path }}</h3>
+    <p>Lines {{ (linePage - 1) * 200 + 1 }}–{{ linePage * 200 }}</p>
+  }
+  @if (error) {
+    <p role="alert">{{ error }}</p>
+    <button class="btn btn-outline" (click)="load(section, page, linePage)">Retry</button>
+  } @else if (data; as report) {
+    @if (report.gateStatus) { <h3>Gate result · {{ report.gateStatus }}</h3> }
+    @if (report.total != null && report.total > 0 && section !== 'GATE') {
+      <p role="status">{{ report.total }} results · Page {{ page }}</p>
+    }
+    @if (section === 'FILES') {
+      <p>Uncovered lines have zero recorded hits. Missing coverage imports can also produce 0%. A dash means unavailable.</p>
+    }
+    @if (section === 'HISTORY' && report.rows.length) {
+      <div class="trend" tabindex="0" role="region" aria-label="Project measure history">
+        <table>
+          <thead><tr><th>Analysis time</th><th>Coverage</th><th>Uncovered / coverable</th><th>Bugs</th>
+            <th>Vulnerabilities</th><th>Code smells</th><th>Hotspots</th><th>Duplication</th><th>Duplicated lines / blocks / files</th></tr></thead>
+          <tbody>
+            @for (row of report.rows; track row.date) {
+              <tr><th scope="row">{{ row.date | date:'medium' }}</th>
+                <td>{{ percent(row.coverage) }}</td><td>{{ row.uncovered_lines ?? '—' }} / {{ row.lines_to_cover ?? '—' }}</td>
+                <td>{{ row.bugs ?? '—' }}</td><td>{{ row.vulnerabilities ?? '—' }}</td><td>{{ row.code_smells ?? '—' }}</td>
+                <td>{{ row.security_hotspots ?? '—' }}</td><td>{{ percent(row.duplicated_lines_density) }}</td>
+                <td>{{ row.duplicated_lines ?? '—' }} / {{ row.duplicated_blocks ?? '—' }} / {{ row.duplicated_files ?? '—' }}</td></tr>
+            }
+          </tbody>
+        </table>
+      </div>
+    } @else {
+      @for (row of report.rows; track $index) {
+        <article>
+          @switch (section) {
+            @case ('GATE') {
+              <strong>{{ row.metricKey }}</strong> <span class="badge">{{ row.status }}</span>
+              <p>Actual {{ row.actualValue ?? '—' }} · Failure threshold {{ row.comparator === 'GT' ? '>' : row.comparator === 'LT' ? '<' : row.comparator }} {{ row.errorThreshold ?? '—' }}</p>
+            }
+            @case ('FILES') {
+              <strong>{{ row.path ?? row.key }}</strong>
+              <p>Coverage {{ percent(row.coverage) }} · Uncovered {{ row.uncovered_lines ?? '—' }} of {{ row.lines_to_cover ?? '—' }} coverable lines</p>
+              <p>Duplication {{ percent(row.duplicated_lines_density) }} · {{ row.duplicated_lines ?? '—' }} lines · {{ row.duplicated_blocks ?? '—' }} blocks</p>
+              <button class="btn btn-outline" (click)="showLines(row)" [attr.aria-label]="'View lines in ' + row.path">View lines</button>
+            }
+            @case ('LINES') {
+              Line {{ row.line }}
+              @if (row.uncovered === 'true') { <span class="badge">Uncovered</span> }
+              @if (row.duplicated === 'true') { <span class="badge">Duplicated</span> }
+            }
+            @default {
+              @if (section === 'ISSUES') {
+                <strong>{{ row.type }} · {{ row.severity }}</strong> {{ row.rule }}
+              } @else {
+                <strong>{{ row.securityCategory }} · {{ row.vulnerabilityProbability }}</strong> {{ row.resolution }}
+              }
+              <span class="badge">{{ row.status }}</span>
+              <p>{{ row.message }}</p>
+              <code>{{ row.path }}@if (row.line) { · line {{ row.line }} }</code>
+            }
+          }
+        </article>
+      } @empty {
+        <p role="status">{{ section === 'LINES' ? 'No uncovered or duplicated lines reported in this range.' : 'No results reported for this section.' }}</p>
+      }
+    }
+    @if (report.more || (section === 'LINES' ? linePage : page) > 1) {
+      <div class="controls">
+        <button class="btn btn-outline" [disabled]="(section === 'LINES' ? linePage : page) === 1" (click)="move(-1)">Previous</button>
+        <button class="btn btn-outline" [disabled]="!report.more" (click)="move(1)">Next</button>
+      </div>
+    }
+  } @else {
+    <p role="status">Loading report…</p>
+  }
+</section>

@@ -17,3 +17,17 @@ azure-functions/**/target/
 # Keycloak custom provider build output
 keycloak/email-sender-brevo/target/
 frontend/.tsupgrader/
+
+# IntelliJ IDEA
+.idea/
+*.iml
+
+#Archieve for evidence
+docs/archieves-of-m3/
+
+# SonarScanner local analysis data
+backend/.sonar/
+
+# Docker Gateway build output
+gateway/**/bin/
+gateway/**/obj/

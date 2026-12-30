@@ -1,5 +1,7 @@
 package com.neuroforge.nexus.service;
 
+import com.neuroforge.nexus.util.TrailingSlash;
+
 import com.neuroforge.nexus.api.ApiModels.SessionDto;
 import com.neuroforge.nexus.domain.AppRole;
 import com.neuroforge.nexus.domain.AuditLog;
@@ -47,7 +49,7 @@ public class IdentityService {
         this.auditLogs = auditLogs;
         this.jdbc = jdbc;
         this.keycloak = keycloak;
-        this.frontendUrl = frontendUrl.replaceAll("/+$", "");
+        this.frontendUrl = TrailingSlash.remove(frontendUrl);
         this.publicClientId = publicClientId;
     }
 

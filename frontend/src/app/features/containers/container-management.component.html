@@ -1,0 +1,161 @@
+<h1>Container Management</h1>
+<p>Inspect local images and trace published artifacts to the CI attempts that produced them.</p>
+@if (admin) {
+  <section class="card">
+    <h2>Docker Engines</h2>
+    <details>
+      <summary>Register a secure Engine</summary>
+      <form #credentials="ngForm" (ngSubmit)="save(false)">
+        <div class="controls">
+          <label>Name<input name="name" required maxlength="150" [(ngModel)]="form.name"></label>
+          <label>HTTPS origin<input name="url" required type="url" pattern="https://.+" [(ngModel)]="form.endpointUrl"></label>
+          <label class="check"><input type="checkbox" name="private" [(ngModel)]="form.privateHost"> Private host</label>
+        </div>
+        <div class="controls">
+          <label>CA certificate (PEM)<textarea required name="ca" [(ngModel)]="form.caCert"></textarea></label>
+          <label>Client certificate (PEM)<textarea required name="cert" [(ngModel)]="form.clientCert"></textarea></label>
+          <label>Client key (PKCS#8 PEM)<textarea required name="key" autocomplete="off" spellcheck="false" [(ngModel)]="form.clientKey"></textarea></label>
+        </div>
+        <p>Private hosts require approval before a health check. Certificate fields clear after submission.</p>
+        <div class="controls">
+          <button type="button" class="btn btn-outline" [disabled]="!validEngine || credentials.invalid || engineBusy || form.privateHost" (click)="save(true)">Test public Engine</button>
+          <button class="btn btn-primary" [disabled]="!validEngine || credentials.invalid || engineBusy">Register with mTLS</button>
+        </div>
+      </form>
+    </details>
+    @if (engineError) { <p role="alert">{{ engineError }}</p> }
+    <p role="status">{{ engineBusy ? 'Contacting Engine service...' : engineMessage }}</p>
+    @for (e of engines; track e.id) {
+      <article>
+        <strong>{{ e.name }}</strong> · {{ e.endpointUrl }} · {{ e.status }} · {{ e.lastHealthStatus }}
+        <p>{{ e.engineVersion }} {{ e.lastHealthMessage }}</p>
+        <div class="controls">
+          @if (e.status === 'PENDING_APPROVAL') {
+            <button class="btn btn-primary" [disabled]="engineBusy" (click)="action(e,'approve')">Approve destination</button>
+          }
+          @if (e.status === 'ACTIVE' && e.hostApproved) {
+            <button class="btn btn-outline" [disabled]="engineBusy" (click)="action(e,'health-check')">Check health</button>
+            <button class="btn btn-primary" [disabled]="engineBusy" (click)="inventory(e.id)">Inspect inventory</button>
+            <button class="btn btn-outline" [disabled]="engineBusy" (click)="toggleMonitoring(e)">{{ e.monitoringEnabled ? 'Disable monitoring' : 'Enable monitoring' }}</button>
+            <button class="btn btn-outline" [disabled]="engineBusy" (click)="collectNow(e)">Collect now</button>
+          }
+          @if (e.status !== 'REVOKED') {
+            <button class="btn btn-danger" [disabled]="engineBusy" (click)="action(e,'revoke')">Revoke</button>
+          }
+        </div>
+      </article>
+    } @empty { @if (!engineBusy && !engineError) { <p>No Engines registered.</p> } }
+    @if (inventoryLoading) { <p role="status">Loading inventory...</p> }
+    @else if (engine && !engineError) {
+      <h3>Local images - Engine #{{ engine }}</h3>
+      @for (img of images; track img.id) {
+        <article><strong>{{ img.tags.join(', ') || 'Untagged' }}</strong> - Local image
+          <p>{{ img.id }} · {{ img.size | number }} bytes @if (img.created) { · {{ img.created * 1000 | date:'medium' }} }</p>
+          @for (digest of img.repoDigests; track digest) { <p><code>{{ digest }}</code></p> }
+        </article>
+      } @empty { <p>No local images.</p> }
+      <h3>Container inventory</h3>
+      @for (c of containers; track c.id) { <p>{{ c.image }} · {{ c.state }} · {{ c.id }}</p> }
+      @empty { <p>No containers.</p> }
+    }
+    @if (overview) {
+      <h3>Infrastructure Observability</h3>
+      <p>Engines: {{ overview.healthyEngines }}/{{ overview.totalEngines }} healthy · Running containers: {{ overview.runningContainers }}/{{ overview.totalContainers }} · Local images: {{ overview.totalLocalImages }}</p>
+      @if (persistedContainers.length > 0) {
+        <h4>Persisted Containers</h4>
+        @for (pc of persistedContainers; track pc.id) {
+          <p>{{ pc.name || pc.dockerContainerId }} · {{ pc.state }} · Restarts: {{ pc.restartCount }}
+            <button class="btn btn-outline" (click)="inspectMetrics(pc.id)">Metrics</button>
+          </p>
+        }
+      }
+      @if (selectedContainerId) {
+        <app-resource-chart label="CPU Utilization (%)" metric="cpuPercent" [points]="selectedMetrics"></app-resource-chart>
+        <app-resource-chart label="Memory Utilization (%)" metric="memoryPercent" [points]="selectedMetrics"></app-resource-chart>
+      }
+      @if (persistedImages.length > 0) {
+        <h4>Persisted Local Images &amp; Provenance</h4>
+        @for (pi of persistedImages; track pi.id) {
+          <p>{{ pi.dockerImageId }} · {{ pi.sizeBytes | number }} bytes
+            <button class="btn btn-outline" (click)="inspectImageProvenance(pi.id)">Provenance &amp; Availability</button>
+          </p>
+        }
+      }
+      @if (selectedProvenance && selectedAvailability) {
+        <article>
+          <strong>Provenance: {{ selectedProvenance.verificationStatus }}</strong> · Local: {{ selectedAvailability.locallyPresent ? 'Present' : 'Missing' }} · Registry: {{ selectedAvailability.registryAvailability }} · Retention: {{ selectedAvailability.retentionStatus }}
+          @for (p of selectedProvenance.producers; track p.attemptId) {
+            <p>Attempt #{{ p.attemptId }} · Commit {{ p.commitSha }} · Build duration: {{ p.imageBuildDurationMs !== null ? (p.imageBuildDurationMs + ' ms (' + p.timingSource + ')') : 'Unavailable' }}</p>
+          }
+        </article>
+      }
+    }
+  </section>
+}
+@if (admin) {
+  <app-registry-inventory [localImages]="persistedImages" (changed)="load()" />
+}
+<div class="controls">
+  <label>Project
+    <select [(ngModel)]="project" (ngModelChange)="repo = registry = 0; path = message = ''; load()" [disabled]="busy">
+      @for (p of projects; track p.id) { <option [ngValue]="p.id">{{ p.name }}</option> }
+    </select>
+  </label>
+  <button class="btn btn-outline" (click)="project ? load() : loadProjects()" [disabled]="busy || loading">Refresh</button>
+  <a routerLink="/cicd">CI/CD Hub</a>
+</div>
+@if (error) { <p role="alert">{{ error }}</p> }
+@else if (loading || busy) { <p role="status">{{ busy ? 'Processing request...' : 'Loading registry records...' }}</p> }
+@else if (!project) { <p>No active projects available.</p> }
+@else {
+  <p role="status">{{ message }}</p>
+  <h2>Project artifacts</h2>
+  <section class="card">
+    <h2>Registry repositories</h2>
+    @if (operator) {
+      <div class="controls">
+        <label>Registry<select [(ngModel)]="registry">
+          <option [ngValue]="0">Choose registry</option>
+          @for (r of registries; track r.id) { @if (r.status === 'ACTIVE') { <option [ngValue]="r.id">{{ r.name }}</option> } }
+        </select></label>
+        <label>Source repository<select [(ngModel)]="repo">
+          <option [ngValue]="0">Choose repository</option>
+          @for (r of repos; track r.id) { <option [ngValue]="r.id">{{ r.fullName }}</option> }
+        </select></label>
+        <label>Image path<input [(ngModel)]="path" placeholder="organization/image"></label>
+        <button class="btn btn-primary" [disabled]="!repo || !registry || !path.trim()" (click)="associate()">Associate</button>
+      </div>
+    }
+    @for (m of mappings; track m.id) {
+      <article>{{ m.imageRepository }} · {{ m.status }}
+        @if (operator && m.status === 'ACTIVE') { <button class="btn btn-outline" (click)="discover(m.id)">Discover images</button> }
+      </article>
+    } @empty { <p>Associate a registry repository to discover images.</p> }
+  </section>
+  <section class="card">
+    <h2>CI publication history</h2>
+    @if (operator) {
+      <div class="controls">
+        @for (p of pipelines; track p.id) {
+          <button class="btn btn-outline" (click)="publish(p)">Trigger {{ p.name }} · {{ p.branch }}</button>
+        }
+      </div>
+    }
+    @for (p of publications; track p.attemptId) {
+      <article><strong>Attempt #{{ p.attemptId }}</strong> · {{ states[p.state] }} · {{ p.reportedAt | date:'medium' }}
+        <p><code>{{ p.digest }}</code></p>
+      </article>
+    } @empty { <p>No CI publication reports received.</p> }
+  </section>
+  <section class="card">
+    <h2>Registry inventory</h2>
+    @for (img of artifacts; track img.id) {
+      <article><strong>{{ img.imageRepository }}</strong> · {{ img.tag ?? 'No tag recorded' }}
+        <span class="badge">{{ img.availabilityStatus === 'UNAVAILABLE' ? 'Temporarily unavailable' :
+          img.digestVerified ? 'Registry verified' : 'Registry discovered, unverified' }}</span>
+        <p><code>{{ img.digest }}</code></p>
+        <p>{{ img.mediaType }} · {{ img.sizeBytes | number }} bytes</p>
+      </article>
+    } @empty { <p>No registry manifests discovered.</p> }
+  </section>
+}

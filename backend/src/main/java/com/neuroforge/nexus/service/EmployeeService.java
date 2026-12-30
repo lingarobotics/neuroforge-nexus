@@ -1,5 +1,7 @@
 package com.neuroforge.nexus.service;
 
+import com.neuroforge.nexus.util.TrailingSlash;
+
 import com.neuroforge.nexus.api.ApiModels.ChangeRoleRequest;
 import com.neuroforge.nexus.api.ApiModels.CredentialDeliveryResponse;
 import com.neuroforge.nexus.api.ApiModels.EmailDeliveryDto;
@@ -90,7 +92,7 @@ public class EmployeeService {
         this.retryCooldownMinutes = retryCooldownMinutes;
         this.noticePeriodPolicy = noticePeriodPolicy;
         this.publicClientId = publicClientId;
-        this.frontendUrl = frontendUrl.replaceAll("/+$", "");
+        this.frontendUrl = TrailingSlash.remove(frontendUrl);
     }
 
     @Transactional(readOnly = true)

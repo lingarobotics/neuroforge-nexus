@@ -1,5 +1,7 @@
 package com.neuroforge.nexus.service;
 
+import com.neuroforge.nexus.util.TrailingSlash;
+
 import java.net.URI;
 import java.time.Instant;
 import java.util.ArrayList;
@@ -30,7 +32,7 @@ public class KeycloakAdminClient {
             @Value("${keycloak.realm}") String realm,
             @Value("${keycloak.admin.client-id}") String clientId,
             @Value("${keycloak.admin.client-secret:}") String clientSecret) {
-        this.restClient = builder.baseUrl(baseUrl.replaceAll("/+$", "")).build();
+        this.restClient = builder.baseUrl(TrailingSlash.remove(baseUrl)).build();
         this.realm = realm;
         this.clientId = clientId;
         this.clientSecret = clientSecret;
