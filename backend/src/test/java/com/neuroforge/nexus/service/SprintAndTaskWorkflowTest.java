@@ -23,6 +23,7 @@ import com.neuroforge.nexus.domain.KafkaOutboxEvent;
 import com.neuroforge.nexus.domain.Project;
 import com.neuroforge.nexus.domain.ProjectMembership;
 import com.neuroforge.nexus.domain.SprintStatus;
+import com.neuroforge.nexus.domain.Task;
 import com.neuroforge.nexus.domain.TaskPriority;
 import com.neuroforge.nexus.domain.TaskStatus;
 import com.neuroforge.nexus.domain.UserAccount;
@@ -37,6 +38,7 @@ import com.neuroforge.nexus.repository.UserRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.time.LocalDate;
+import java.time.LocalDateTime;
 import java.time.ZoneOffset;
 import java.util.List;
 import org.junit.jupiter.api.BeforeEach;
@@ -146,6 +148,11 @@ class SprintAndTaskWorkflowTest {
                 "Login page", "Keycloak PKCE", devMember.userId, TaskPriority.CRITICAL, 5));
         assertEquals(TaskStatus.TODO, task.status());
         assertEquals(devMember.userId, task.assigneeUserId());
+
+        Task persistedTask = tasks.findById(task.id()).orElseThrow();
+        assertEquals(
+                LocalDateTime.of(2026, 12, 4, 10, 0),
+                persistedTask.createdAt);
 
         // Outsider cannot view or update status
         ResponseStatusException outsiderRead = assertThrows(ResponseStatusException.class, () ->

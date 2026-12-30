@@ -86,6 +86,8 @@ public class TaskService {
         task.priority = request.priority();
         task.status = TaskStatus.TODO;
         task.storyPoints = request.storyPoints();
+        task.createdAt = LocalDateTime.now(clock);
+
         task = tasks.saveAndFlush(task);
 
         recordHistory(task, null, TaskStatus.TODO, actor);
