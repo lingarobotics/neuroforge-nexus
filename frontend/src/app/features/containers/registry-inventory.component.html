@@ -1,0 +1,131 @@
+<section class="card" aria-labelledby="registry-title" [attr.aria-busy]="busy">
+  <h2 id="registry-title">Registry connections</h2>
+  <p role="status">{{ busy ? 'Loading registry data…' : message }}</p>
+  @if (error) { <p role="alert">{{ error }} <button class="btn btn-outline" (click)="reload()">Retry</button></p> }
+  <fieldset [disabled]="busy">
+    <legend>Read-only OCI inventory</legend>
+    <details>
+      <summary>Register a connection</summary>
+      <form #registration="ngForm" class="controls" (ngSubmit)="register(secret)">
+        <label>Provider<select name="provider" [(ngModel)]="provider" (ngModelChange)="endpoint = $event.endpoint; secret.value = ''">
+          @for (p of providers; track p.kind) { <option [ngValue]="p">{{ p.title }}</option> }
+        </select></label>
+        <label>Name<input required maxlength="150" name="name" [(ngModel)]="name"></label>
+        <label>Distribution endpoint<input required name="endpoint" type="url" placeholder="https://registry.example.org"
+          [(ngModel)]="endpoint" [readonly]="!!provider.endpoint" (input)="secret.value = ''"></label>
+        <label>Namespace or organization<input name="namespace" [(ngModel)]="namespace"></label>
+        <label>Authentication<select name="method" [(ngModel)]="method" (ngModelChange)="secret.value = ''">
+          <option value="ANONYMOUS">Anonymous</option><option value="BASIC">Username and read token</option>
+          <option value="BEARER">Direct bearer token</option>
+        </select></label>
+        @if (method === 'BASIC') { <label>Username<input required name="user" [(ngModel)]="username"></label> }
+        <label [hidden]="method === 'ANONYMOUS'">Read credential<input #secret type="password" autocomplete="new-password" (input)="message = ''"
+          maxlength="16384" [required]="method !== 'ANONYMOUS'"></label>
+        <label class="check"><input type="checkbox" name="private" [(ngModel)]="privateHost">Private destination</label>
+        <button class="btn btn-primary" [disabled]="registration.invalid || (method !== 'ANONYMOUS' && !secret.value)">Register</button>
+      </form>
+    </details>
+    @if (selected; as c) {
+      <div class="controls">
+        <label>Connection<select [ngModel]="c" (ngModelChange)="select($event)">
+          @for (item of profiles; track item.id) { <option [ngValue]="item">{{ item.name }}</option> }
+        </select></label>
+        <button class="btn btn-outline" (click)="reload()">Refresh</button>
+      </div>
+      <p>{{ c.kind }} · {{ c.endpoint }} · {{ c.method }} · {{ c.status }} · {{ c.health }} {{ c.detail }}</p>
+      <p>Directory {{ c.catalog ?? 'UNKNOWN' }} · Last successful discovery {{ (c.lastDiscovery | date:'medium') ?? 'Never' }}</p>
+      @for (connection of [c]; track connection.id) {
+      @if (c.status !== 'REVOKED') {
+        <div class="controls">
+          @if (c.status === 'PENDING_APPROVAL') {
+            <button class="btn btn-outline" (click)="manage('approve')">Approve destination</button>
+          }
+          @if (c.method !== 'ANONYMOUS') {
+            <label>Replacement read credential<input #replacement type="password" autocomplete="new-password" ngModel></label>
+            <button class="btn btn-outline" [disabled]="!replacement.value.trim()" (click)="manage('rotate', replacement)">Rotate</button>
+          }
+          <button class="btn btn-danger" (click)="manage('revoke')">Revoke</button>
+        </div>
+      }
+      }
+      @if (c.status === 'ACTIVE') {
+        <div class="controls">
+          <button class="btn btn-outline" (click)="run('PROBE')">Test connection</button>
+          @if (c.method !== 'LEGACY') {
+            <label>Discovery namespace<input #ns [value]="c.namespace ?? ''"></label>
+            <button class="btn btn-outline" (click)="configure(ns.value)">Save namespace</button>
+          }
+          <button class="btn btn-primary" (click)="run('CATALOG')">Discover repositories</button>
+          <label>Explicit repository<input [(ngModel)]="path" placeholder="team/backend"></label>
+          <button class="btn btn-outline" [disabled]="!path.trim()" (click)="add()">Register path</button>
+        </div>
+        <p>Hosted directories use public access. Register private paths explicitly, then refresh tags to test read access.</p>
+      }
+      @if (lastRun; as run) {
+        <p role="status">{{ run.operation }} · {{ run.status }} · {{ run.observed }} observations · {{ run.error }}
+          @if (run.retrySeconds) { Retry after {{ run.retrySeconds }} seconds. }
+        </p>
+        @if (run.status !== 'SUCCEEDED') { <p role="alert">Inventory may be stale or incomplete. Retry the operation after resolving the error.</p> }
+      }
+      <div class="controls">
+        <button class="btn btn-outline" (click)="show('REPOSITORIES')">Repositories</button>
+        <button class="btn btn-outline" (click)="show('RUNS')">Collection history</button>
+        @if (repository; as repo) {
+          <strong>{{ repo.path }}</strong>
+          @if (c.status === 'ACTIVE') { <button class="btn btn-primary" (click)="run('TAGS')">Refresh tags</button> }
+          <button class="btn btn-outline" (click)="show('TAGS')">Tags</button>
+          <button class="btn btn-outline" (click)="show('MANIFESTS')">Manifests</button>
+          <button class="btn btn-outline" (click)="show('MATCHES')">Local matches</button>
+        }
+      </div>
+      <h3>{{ section }}</h3>
+      @if (!busy && !error && !count) { <p>No observations on this page.</p> }
+      @for (repo of repositories; track repo.id) {
+        <article><button class="btn btn-outline" (click)="open(repo)">{{ repo.path }}</button>
+          {{ repo.visibility }} · {{ repo.access }} · Last complete tag scan {{ (repo.refreshed | date:'medium') ?? 'Never' }}</article>
+      }
+      @for (run of runs; track run.id) {
+        <article>#{{ run.id }} · {{ run.operation }} · {{ run.status }} · {{ run.completed | date:'medium' }}
+          · {{ run.observed }} observed · {{ run.failed }} failed · {{ run.error }} {{ run.continuation }} · {{ run.correlationId }}</article>
+      }
+      @for (row of tags; track row.tag) {
+        <article><strong>{{ row.tag }}</strong> · <code>{{ row.digest }}</code> · Last seen {{ row.lastSeen | date:'medium' }}</article>
+      }
+      @if (section === 'MANIFESTS') {
+        <label>Compare with a local observation<select [(ngModel)]="localId">
+          <option [ngValue]="0">Choose local image</option>
+          @for (img of localImages(); track img.id) { <option [ngValue]="img.id">#{{ img.id }} · {{ img.dockerImageId }}</option> }
+        </select></label>
+      }
+      @for (row of manifests; track row.manifest.digest) {
+        @let m = row.manifest;
+        <article>
+          <strong>{{ m.digest }}</strong> · Verified {{ row.verified | date:'medium' }}
+          <p>{{ m.mediaType }} · Manifest document {{ m.manifestBytes }} bytes · {{ m.revision }}</p>
+          @if (m.config) { <p>Configuration {{ m.config.digest }}</p> }
+          @for (child of m.children; track $index) {
+            <p>{{ child.os }}/{{ child.architecture }} {{ child.variant }} · {{ child.digest }}</p>
+          }
+          <details><summary>{{ m.layers.length }} layers</summary>
+            @for (layer of m.layers; track $index) { <p>{{ layer.digest }} · {{ layer.mediaType }} · {{ layer.size }} bytes</p> }
+          </details>
+          <button class="btn btn-outline" [disabled]="!localId || c.status !== 'ACTIVE'" (click)="run('RECONCILE', m.digest)">Reconcile by digest</button>
+        </article>
+      }
+      @for (match of matches; track $index) {
+        @let e = match.evidence;
+        <article>
+          <strong>{{ e.status }}</strong> · {{ e.repository }}@{{ match.digest }} · {{ match.checked | date:'medium' }}
+          <p>Local #{{ match.localId }} {{ e.localImage }} · {{ e.localPresent ? 'Present' : 'Missing' }} · Remote readable at check</p>
+          <p>Repository digest {{ e.qualifiedDigest ? 'matched' : 'unconfirmed' }} · Platform {{ e.platform ?? 'unknown' }} {{ e.platformDigest }}</p>
+          <p>Configuration {{ e.configMatch ? 'matched' : 'unconfirmed' }} {{ e.configDigest }} · Verified CI attempts {{ e.verifiedAttempts.join(', ') || 'None' }}</p>
+        </article>
+      }
+      <div class="controls">
+        <button class="btn btn-outline" [disabled]="!page" (click)="show(section, page - 1)">Previous</button>
+        Page {{ page + 1 }}
+        <button class="btn btn-outline" [disabled]="count < 20" (click)="show(section, page + 1)">Next</button>
+      </div>
+    } @else if (!busy && !error) { <p>No registries configured.</p> }
+  </fieldset>
+</section>

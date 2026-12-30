@@ -36,6 +36,8 @@
           @if (e.status === 'ACTIVE' && e.hostApproved) {
             <button class="btn btn-outline" [disabled]="engineBusy" (click)="action(e,'health-check')">Check health</button>
             <button class="btn btn-primary" [disabled]="engineBusy" (click)="inventory(e.id)">Inspect inventory</button>
+            <button class="btn btn-outline" [disabled]="engineBusy" (click)="toggleMonitoring(e)">{{ e.monitoringEnabled ? 'Disable monitoring' : 'Enable monitoring' }}</button>
+            <button class="btn btn-outline" [disabled]="engineBusy" (click)="collectNow(e)">Collect now</button>
           }
           @if (e.status !== 'REVOKED') {
             <button class="btn btn-danger" [disabled]="engineBusy" (click)="action(e,'revoke')">Revoke</button>
@@ -56,7 +58,42 @@
       @for (c of containers; track c.id) { <p>{{ c.image }} · {{ c.state }} · {{ c.id }}</p> }
       @empty { <p>No containers.</p> }
     }
+    @if (overview) {
+      <h3>Infrastructure Observability</h3>
+      <p>Engines: {{ overview.healthyEngines }}/{{ overview.totalEngines }} healthy · Running containers: {{ overview.runningContainers }}/{{ overview.totalContainers }} · Local images: {{ overview.totalLocalImages }}</p>
+      @if (persistedContainers.length > 0) {
+        <h4>Persisted Containers</h4>
+        @for (pc of persistedContainers; track pc.id) {
+          <p>{{ pc.name || pc.dockerContainerId }} · {{ pc.state }} · Restarts: {{ pc.restartCount }}
+            <button class="btn btn-outline" (click)="inspectMetrics(pc.id)">Metrics</button>
+          </p>
+        }
+      }
+      @if (selectedContainerId) {
+        <app-resource-chart label="CPU Utilization (%)" metric="cpuPercent" [points]="selectedMetrics"></app-resource-chart>
+        <app-resource-chart label="Memory Utilization (%)" metric="memoryPercent" [points]="selectedMetrics"></app-resource-chart>
+      }
+      @if (persistedImages.length > 0) {
+        <h4>Persisted Local Images &amp; Provenance</h4>
+        @for (pi of persistedImages; track pi.id) {
+          <p>{{ pi.dockerImageId }} · {{ pi.sizeBytes | number }} bytes
+            <button class="btn btn-outline" (click)="inspectImageProvenance(pi.id)">Provenance &amp; Availability</button>
+          </p>
+        }
+      }
+      @if (selectedProvenance && selectedAvailability) {
+        <article>
+          <strong>Provenance: {{ selectedProvenance.verificationStatus }}</strong> · Local: {{ selectedAvailability.locallyPresent ? 'Present' : 'Missing' }} · Registry: {{ selectedAvailability.registryAvailability }} · Retention: {{ selectedAvailability.retentionStatus }}
+          @for (p of selectedProvenance.producers; track p.attemptId) {
+            <p>Attempt #{{ p.attemptId }} · Commit {{ p.commitSha }} · Build duration: {{ p.imageBuildDurationMs !== null ? (p.imageBuildDurationMs + ' ms (' + p.timingSource + ')') : 'Unavailable' }}</p>
+          }
+        </article>
+      }
+    }
   </section>
+}
+@if (admin) {
+  <app-registry-inventory [localImages]="persistedImages" (changed)="load()" />
 }
 <div class="controls">
   <label>Project
@@ -72,9 +109,7 @@
 @else if (!project) { <p>No active projects available.</p> }
 @else {
   <p role="status">{{ message }}</p>
-  @if (admin) {
-    <app-provider-settings type="DOCKER_REGISTRY" [connections]="registries" (changed)="load()" />
-  }
+  <h2>Project artifacts</h2>
   <section class="card">
     <h2>Registry repositories</h2>
     @if (operator) {

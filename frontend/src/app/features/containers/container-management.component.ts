@@ -9,12 +9,13 @@ import { DockerEngineApiService } from '../../core/services/docker-engine-api.se
 import { Milestone2ApiService } from '../../core/services/milestone2-api.service';
 import { ProjectDto } from '../../shared/models/auth.model';
 import { ContainerImageDto, ContainerImageRepoDto, isAnalysisPipeline, PipelineDto, ProviderConnectionDto, RepositoryIntegrationDto } from '../../shared/models/cicd.model';
-import { ContainerSummary, Engine, EngineRequest, LocalImage, Publication } from '../../shared/models/docker-engine.model';
-import { ProviderSettingsComponent } from '../cicd/provider-settings.component';
+import { AvailabilityReport, ContainerMetricPoint, ContainerSummary, Engine, EngineRequest, InfrastructureOverview, LocalImage, PersistedContainer, PersistedLocalImage, ProvenanceReport, Publication } from '../../shared/models/docker-engine.model';
+import { RegistryInventoryComponent } from './registry-inventory.component';
+import { ResourceChartComponent } from './shared/resource-chart.component';
 
 @Component({
   selector: 'app-container-management', standalone: true,
-  imports: [FormsModule, DatePipe, DecimalPipe, RouterLink, ProviderSettingsComponent],
+  imports: [FormsModule, DatePipe, DecimalPipe, RouterLink, RegistryInventoryComponent, ResourceChartComponent],
   templateUrl: './container-management.component.html', styleUrl: '../cicd/integration.css'
 })
 export class ContainerManagementComponent implements OnInit {
@@ -28,10 +29,17 @@ export class ContainerManagementComponent implements OnInit {
   engines: Engine[] = [];
   images: LocalImage[] = [];
   containers: ContainerSummary[] = [];
+  overview: InfrastructureOverview | null = null;
+  persistedContainers: PersistedContainer[] = [];
+  persistedImages: PersistedLocalImage[] = [];
+  selectedMetrics: ContainerMetricPoint[] = [];
+  selectedContainerId = 0;
+  selectedProvenance: ProvenanceReport | null = null;
+  selectedAvailability: AvailabilityReport | null = null;
   engine = 0; engineError = ''; engineMessage = ''; engineBusy = false; inventoryLoading = false;
   private inventoryRequest = 0;
   form: EngineRequest = {name: '', endpointUrl: '', connectionType: 'REMOTE_TLS', tlsEnabled: true,
-    caCert: '', clientCert: '', clientKey: '', privateHost: true};
+    caCert: '', clientCert: '', clientKey: '', privateHost: true, environmentClass: 'LOCAL', endpointKind: 'REMOTE_ENGINE'};
   projects: ProjectDto[] = [];
   registries: ProviderConnectionDto[] = [];
   repos: RepositoryIntegrationDto[] = [];
@@ -66,7 +74,68 @@ export class ContainerManagementComponent implements OnInit {
       if (!r.success || !r.data) return this.engineFailed();
       this.engines = r.data;
       this.engineBusy = false;
+      this.loadObservability();
     }, error: () => this.engineFailed()});
+  }
+
+  loadObservability() {
+    forkJoin({
+      overview: this.api.overview(),
+      containers: this.api.inventoryContainers(undefined, undefined, 0, 25),
+      images: this.api.inventoryImages(undefined, 0, 25)
+    }).subscribe({
+      next: res => {
+        if (res.overview.success && res.overview.data) this.overview = res.overview.data;
+        if (res.containers.success && Array.isArray(res.containers.data?.content)) {
+          this.persistedContainers = res.containers.data.content;
+        }
+        if (res.images.success && Array.isArray(res.images.data?.content)) {
+          this.persistedImages = res.images.data.content;
+        }
+      },
+      error: () => { /* Non-fatal if observability tables are empty */ }
+    });
+  }
+
+  toggleMonitoring(e: Engine) {
+    this.engineBusy = true;
+    this.api.setMonitoring(e.id, !e.monitoringEnabled).subscribe({
+      next: r => {
+        this.engineBusy = false;
+        if (r.success) { this.engineMessage = r.message; this.loadEngines(); }
+      },
+      error: () => this.engineFailed()
+    });
+  }
+
+  collectNow(e: Engine) {
+    this.engineBusy = true;
+    this.api.collectNow(e.id).subscribe({
+      next: r => {
+        this.engineBusy = false;
+        if (r.success) { this.engineMessage = 'Collection ' + (r.data?.status ?? 'done'); this.loadEngines(); }
+      },
+      error: () => this.engineFailed()
+    });
+  }
+
+  inspectMetrics(observationId: number) {
+    this.selectedContainerId = observationId;
+    this.api.containerMetrics(observationId).subscribe({
+      next: r => { if (r.success && r.data) this.selectedMetrics = r.data; }
+    });
+  }
+
+  inspectImageProvenance(observationId: number) {
+    forkJoin({
+      prov: this.api.imageProvenance(observationId),
+      avail: this.api.imageAvailability(observationId)
+    }).subscribe({
+      next: res => {
+        if (res.prov.success && res.prov.data) this.selectedProvenance = res.prov.data;
+        if (res.avail.success && res.avail.data) this.selectedAvailability = res.avail.data;
+      }
+    });
   }
 
   get validEngine() {
