@@ -1,8 +1,12 @@
 # Docker Collection Failure and Persistence Debugging
 
+This incident guide records the persistence failure and its verification boundary. See [Docker architecture](../architecture/DOCKER_OBSERVABILITY_ARCHITECTURE.md), [Engine connectivity verification](../engine/DOCKER_ENGINE_VERIFICATION.md), the [M3 backend and database guide](../../M3_BACKEND_AND_DATABASE.md), and the [schema reference](../../M3_SCHEMA_REFERENCE.md).
+
+The collection and rollback path is implemented in [DockerInventoryService](../../../../../backend/src/main/java/com/neuroforge/nexus/cicd/integration/docker/DockerInventoryService.java), with persistence regression coverage in [DockerInventoryServiceTest](../../../../../backend/src/test/java/com/neuroforge/nexus/cicd/integration/docker/DockerInventoryServiceTest.java). The action-column change is [V20](../../../../../backend/src/main/resources/db/migration/V20__docker_lifecycle_event_action_text.sql).
+
 ## 29 December 2026 | Incident
 
-After [registration and inventory inspection](DOCKER_ENGINE_VERIFICATION.md), selecting **Collect now** returned a successful API envelope, but the nested INVENTORY run failed.
+After [registration and inventory inspection](../engine/DOCKER_ENGINE_VERIFICATION.md), selecting **Collect now** returned a successful API envelope, but the nested INVENTORY run failed.
 
 The Docker Engine connection remained HEALTHY. The collection run lasted approximately 1,874 ms. Its incarnation ID was null, and the requested, observed and failed item counts were all zero. The last successful inventory timestamp remained null.
 

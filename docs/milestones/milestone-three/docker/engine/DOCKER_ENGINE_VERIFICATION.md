@@ -1,5 +1,9 @@
 # Docker Engine Configuration, Connectivity and Inventory Verification
 
+This guide records environment-specific Docker Engine and Gateway observations, not a general production acceptance. See the [M3 API reference](../../M3_INTEGRATIONS_AND_API.md), [Docker architecture](../architecture/DOCKER_OBSERVABILITY_ARCHITECTURE.md), and [collection persistence investigation](../observability/DOCKER_COLLECTION_FAILURE.md).
+
+The application entry points are [DockerEngineController](../../../../../backend/src/main/java/com/neuroforge/nexus/cicd/integration/docker/DockerEngineController.java) and [DockerEngineReaderFactory](../../../../../backend/src/main/java/com/neuroforge/nexus/cicd/integration/docker/DockerEngineReaderFactory.java). The independent Gateway boundary is implemented by [Program.cs](../../../../../gateway/NeuroForge.DockerGateway/Program.cs) and [GatewayPolicy.cs](../../../../../gateway/NeuroForge.DockerGateway/GatewayPolicy.cs).
+
 ## Windows development environment
 
 The Docker Engine and gateway configuration was verified on 29 December 2026. The following records the observed setup and results. No credentials, certificate contents or private keys are included.

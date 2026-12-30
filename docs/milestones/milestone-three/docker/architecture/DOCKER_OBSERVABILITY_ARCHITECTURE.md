@@ -4,6 +4,10 @@
 
 Docker infrastructure observability is implemented across seven design areas, D1–D7.
 
+Use the [M3 implementation overview](../../M3_IMPLEMENTATION_OVERVIEW.md) for shared lifecycle context. Related feature guides cover [Engine verification](../engine/DOCKER_ENGINE_VERIFICATION.md), [collection failure and persistence](../observability/DOCKER_COLLECTION_FAILURE.md), the [read-only OCI inventory](../registry/OCI_REGISTRY.md), and [historical registry publication](../registry/M3_REGISTRY_PUBLICATION.md).
+
+Implementation entry points include [DockerEngineReaderFactory](../../../../../backend/src/main/java/com/neuroforge/nexus/cicd/integration/docker/DockerEngineReaderFactory.java), [DockerInventoryService](../../../../../backend/src/main/java/com/neuroforge/nexus/cicd/integration/docker/DockerInventoryService.java), [DockerMetricsService](../../../../../backend/src/main/java/com/neuroforge/nexus/cicd/integration/docker/DockerMetricsService.java), [DockerProvenanceService](../../../../../backend/src/main/java/com/neuroforge/nexus/cicd/integration/docker/DockerProvenanceService.java), [RegistryInventoryService](../../../../../backend/src/main/java/com/neuroforge/nexus/cicd/integration/docker/RegistryInventoryService.java), [gateway policy](../../../../../gateway/NeuroForge.DockerGateway/GatewayPolicy.cs) and [gateway host](../../../../../gateway/NeuroForge.DockerGateway/Program.cs).
+
 ### D1. Transport Abstraction
 
 Introduces a transport abstraction for Docker Engine communication through:

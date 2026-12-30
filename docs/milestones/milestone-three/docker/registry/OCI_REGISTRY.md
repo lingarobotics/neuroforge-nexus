@@ -1,13 +1,24 @@
 # Read-Only Registry Inventory
 
+This document describes the current read-only OCI registry inventory implementation. It does not replace the historical project-scoped [M3 registry publication behavior](M3_REGISTRY_PUBLICATION.md).
+
+The [M3 API reference](../../M3_INTEGRATIONS_AND_API.md) preserves the shared route and request contracts. See also the [Docker observability architecture](../architecture/DOCKER_OBSERVABILITY_ARCHITECTURE.md).
+
+Implementation entry points:
+
+- [RegistryInventoryService](../../../../../backend/src/main/java/com/neuroforge/nexus/cicd/integration/docker/RegistryInventoryService.java)
+- [OciInventory](../../../../../backend/src/main/java/com/neuroforge/nexus/cicd/integration/docker/OciInventory.java)
+- [RegistryReconciliation](../../../../../backend/src/main/java/com/neuroforge/nexus/cicd/integration/docker/RegistryReconciliation.java)
+- [DockerProvenanceService](../../../../../backend/src/main/java/com/neuroforge/nexus/cicd/integration/docker/DockerProvenanceService.java)
+
 ## R0. Architectural Decisions
 
 ### Backward Compatibility and Data Ownership
 
 - Preserve the M3 `ProviderConnection` identifiers, `DOCKER_REGISTRY` provider type, v1 encrypted credentials, repository associations, project image DTOs, CI evidence snapshots, and deployment checks.
-- Retain the M3 artifact tag as a compatibility field. Remote registry tags maintain their own independent identity.
+- Retain the M3 artifact tag as a compatibility field. Remote registry tags maintain independent identities.
 - CI publication evidence remains authoritative for build provenance. Registry discovery must never create or modify publication, deployment, or build records.
-- Discovery is an observation workflow, not a replacement for existing CI/CD evidence.
+- Treat discovery as an observation workflow, not a replacement for existing CI/CD evidence.
 
 ### Registry Identity and Credential Isolation
 
@@ -15,9 +26,9 @@
 - Keep registry kind, namespace, and read authentication independent of CI runner publishing credentials.
 - Never provide a publisher credential through the registry read-connection workflow.
 - Do not generate additional production encryption keys.
-- Any future key separation requires:
+- Any future encryption-key separation requires:
   1. A separately provisioned encryption key.
-  2. An envelope containing key ID and encryption context.
+  2. An envelope containing the key ID and encryption context.
   3. Dual-reader compatibility.
   4. An audited re-encryption rollout.
   5. Retirement of v1 only after successful migration.
@@ -33,7 +44,7 @@
 
 - Docker inventory collection remains independent of registry discovery.
 - The original digest-only provenance helper had no production caller.
-- Reconciliation requires an explicit configured repository, immutable digest, and platform evidence.
+- Reconciliation requires an explicitly configured repository, an immutable digest, and platform evidence.
 - Preserve multiple verified producers for the same image artifact.
 - A registry observation, local image presence, immutable manifest, and verified CI attempt represent distinct evidence sources.
 
@@ -51,9 +62,9 @@
 For a local anonymous Generic OCI registry:
 
 - Configure an explicit loopback HTTP distribution origin, such as `http://localhost:5000`.
-- The backend classifies loopback destinations as private even when the private-destination checkbox is not selected.
+- The backend classifies loopback destinations as private, even when the private-destination checkbox is not selected.
 - Require destination approval before connection testing.
-- Permit registry credentials only over HTTPS.
+- Permit registry credentials only over HTTPS. The local anonymous example does not transmit registry credentials.
 - An empty registry has no tags to discover.
 - Docker Engine remains the independent source for local container and image inventory.
 
@@ -61,7 +72,7 @@ For a local anonymous Generic OCI registry:
 
 1. Complete normal Flyway startup.
 2. Sign in as an administrator and open **Containers**.
-3. Register a dedicated read identity using an HTTPS distribution origin without a path.
+3. Register a dedicated read identity using the registry's distribution origin without a path.
 4. Use the Generic OCI provider for custom registry origins.
 5. Use named profiles for:
    - Docker Hub: `registry-1.docker.io`
@@ -71,10 +82,12 @@ For a local anonymous Generic OCI registry:
 
 The registry read identity must remain separate from CI runner publishing credentials.
 
+For a local anonymous registry, use the explicit loopback HTTP configuration described in the registration preconditions. Credential-bearing registry connections must use HTTPS.
+
 ### R1.2. Test Connection and Read Authentication
 
 1. Test the registered connection.
-2. Treat a successful public probe as evidence of origin reachability, not proof that configured credentials work.
+2. Treat a successful public probe as evidence of origin reachability, not as proof that configured credentials work.
 3. Refresh tags for a known repository to verify registry read access.
 4. Support the following authentication modes:
    - **Basic:** Respond to a Basic challenge or exchange credentials using the configured username and read credential.
@@ -101,7 +114,7 @@ Credential transmission and authentication negotiation must follow the registere
 3. Select a local observation to re-verify its stored digest against the registry.
 4. Treat the result as a point-in-time verification.
 
-Keep the following evidence distinct:
+Keep the following evidence types distinct:
 
 | Evidence | Meaning |
 |---|---|
