@@ -9,6 +9,8 @@ public interface CicdPublicationRepository extends JpaRepository<CicdPublication
     boolean existsByAttemptIdAndRepositoryIdAndImageIdAndDigestAndState(
             Long attemptId, Long repositoryId, Long imageId, String digest, String state);
 
+    List<CicdPublication> findByImageId(Long imageId);
+
     @Query("select p from CicdPublication p, ContainerImageRepository r where r.id=p.repositoryId and r.project.id=:projectId order by p.attemptId desc")
     List<CicdPublication> history(Long projectId);
 }

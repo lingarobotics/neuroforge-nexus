@@ -11,4 +11,5 @@ public interface ContainerImageRepositoryJpa extends JpaRepository<ContainerImag
     List<ContainerImage> findAllByImageRepositoryIdOrderByDiscoveredAtDesc(Long imageRepositoryId);
     List<ContainerImage> findAllByBuildAttemptIdOrderByDiscoveredAtDesc(Long buildAttemptId);
     Optional<ContainerImage> findByImageRepositoryIdAndDigest(Long imageRepositoryId, String digest);
+    List<ContainerImage> findByDigest(String digest);
 }
