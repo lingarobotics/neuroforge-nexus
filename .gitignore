@@ -27,3 +27,7 @@ docs/archieves-of-m3/
 
 # SonarScanner local analysis data
 backend/.sonar/
+
+# Docker Gateway build output
+gateway/**/bin/
+gateway/**/obj/
