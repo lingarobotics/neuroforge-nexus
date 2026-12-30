@@ -13,15 +13,30 @@ import jakarta.persistence.Id;
 import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import org.hibernate.annotations.CreationTimestamp;
+import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.annotations.UpdateTimestamp;
+import org.hibernate.type.SqlTypes;
 
 @Entity
 @Table(name = "docker_engine_connections")
 public class DockerEngineConnection {
     public enum ConnectionType {
         REMOTE_TLS, ISOLATED_RUNNER, LOCAL_TCP
+    }
+
+    public enum EnvironmentClass {
+        LOCAL, DEVELOPMENT, TEST, STAGING, PRODUCTION, OTHER
+    }
+
+    public enum EndpointKind {
+        WINDOWS_PIPE_GATEWAY, LINUX_SOCKET_GATEWAY, REMOTE_ENGINE, REMOTE_GATEWAY
+    }
+
+    public enum MonitoringStatus {
+        DISABLED, IDLE, ACTIVE, BACKOFF, INCOMPATIBLE, REAPPROVAL_REQUIRED
     }
 
     @Id
@@ -81,6 +96,58 @@ public class DockerEngineConnection {
 
     @Column(name = "engine_version", length = 100)
     public String engineVersion;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "environment_class", nullable = false, length = 32)
+    public EnvironmentClass environmentClass = EnvironmentClass.OTHER;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "endpoint_kind", nullable = false, length = 32)
+    public EndpointKind endpointKind = EndpointKind.REMOTE_ENGINE;
+
+    @Column(name = "daemon_id", length = 128)
+    public String daemonId;
+
+    @Column(name = "api_version", length = 32)
+    public String apiVersion;
+
+    @Column(name = "minimum_api_version", length = 32)
+    public String minimumApiVersion;
+
+    @Column(name = "negotiated_api_version", length = 32)
+    public String negotiatedApiVersion;
+
+    @Column(name = "operating_system", length = 100)
+    public String operatingSystem;
+
+    @Column(name = "architecture", length = 64)
+    public String architecture;
+
+    @Column(name = "monitoring_enabled", nullable = false)
+    public boolean monitoringEnabled = false;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "monitoring_status", nullable = false, length = 32)
+    public MonitoringStatus monitoringStatus = MonitoringStatus.DISABLED;
+
+    @Column(name = "last_successful_health_at")
+    public Instant lastSuccessfulHealthAt;
+
+    @Column(name = "last_successful_inventory_at")
+    public Instant lastSuccessfulInventoryAt;
+
+    @Column(name = "credential_version", nullable = false)
+    public long credentialVersion = 1L;
+
+    @Column(name = "certificate_expires_at")
+    public Instant certificateExpiresAt;
+
+    @Column(name = "registration_generation", nullable = false)
+    public long registrationGeneration = 1L;
+
+    @JdbcTypeCode(SqlTypes.JSON)
+    @Column(name = "capabilities_json", columnDefinition = "jsonb")
+    public String capabilitiesJson;
 
     @ManyToOne(optional = false)
     @JoinColumn(name = "created_by", nullable = false)

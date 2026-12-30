@@ -13,6 +13,7 @@ import jakarta.persistence.JoinColumn;
 import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 import jakarta.persistence.UniqueConstraint;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.Map;
 import org.hibernate.annotations.CreationTimestamp;
@@ -78,7 +79,27 @@ public class ContainerImage {
     @Column(name = "published_at")
     public LocalDateTime publishedAt;
 
+    public enum RetentionStatus {
+        PROTECTED, POLICY_CONFIRMED, UNKNOWN, AT_RISK, EXPIRED, MISSING
+    }
+
     @CreationTimestamp
     @Column(name = "discovered_at", nullable = false, updatable = false)
     public LocalDateTime discoveredAt;
+
+    @Column(name = "last_registry_verified_at")
+    public Instant lastRegistryVerifiedAt;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "retention_status", nullable = false, length = 32)
+    public RetentionStatus retentionStatus = RetentionStatus.UNKNOWN;
+
+    @Column(name = "retention_policy_reference", length = 255)
+    public String retentionPolicyReference;
+
+    @Column(name = "retention_verified_at")
+    public Instant retentionVerifiedAt;
+
+    @Column(name = "protected_until")
+    public Instant protectedUntil;
 }

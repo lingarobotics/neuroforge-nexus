@@ -38,6 +38,24 @@ public class ProviderConnection {
     @Column(name = "auth_type", nullable = false, length = 40)
     public String authType;
 
+    @Column(name = "registry_kind", length = 24)
+    public String registryKind;
+
+    @Column(name = "registry_namespace", length = 100)
+    public String registryNamespace;
+
+    @Column(name = "registry_generation", nullable = false)
+    public long registryGeneration = 1;
+
+    @Column(name = "registry_credential_generation", nullable = false)
+    public long registryCredentialGeneration = 1;
+
+    @Column(name = "registry_catalog_state", length = 32)
+    public String registryCatalogState;
+
+    @Column(name = "registry_last_discovery")
+    public java.time.Instant registryLastDiscovery;
+
     @Column(name = "encrypted_credentials", columnDefinition = "text")
     public String encryptedCredentials;
 
