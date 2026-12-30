@@ -2,76 +2,124 @@
 
 **Audit date:** 30 December 2026  
 **Branch:** `feature/milestone-three-implementation`  
-**HEAD at inspection:** `96c550323fccbfd1431adb3492b38757cac113c5`
+**HEAD at inspection:** `96c550323fccbfd1431adb3492b38757cac113c5`  
+**Scope:** Docker Engine integration, Windows Docker Gateway, Docker observability, OCI registry integration, and associated M3 implementation and documentation.
 
-## Executive summary
+---
 
-Docker Engine integration, the Windows Docker Gateway, Docker observability and OCI registry integration are part of Milestone 3.
+## 1. Executive Summary
 
-The implementation was reviewed across the backend, frontend, gateway, database migrations and documentation. The audit identified and corrected several issues involving response data exposure, inventory reconciliation, collection scheduling, Docker API negotiation, lifecycle event handling, image metadata and dashboard counts.
+Docker Engine integration, the Windows Docker Gateway, Docker observability, and OCI registry integration form part of the NeuroForge Nexus Milestone 3 implementation.
 
-A separate investigation addressed a Docker inventory persistence failure caused by lifecycle event data exceeding the original database column limits. The correction introduces a wider action column and bounded SHA-256 event fingerprints.
+The implementation was reviewed across the backend, frontend, gateway, database migrations, and supporting documentation. The audit identified and corrected issues involving:
 
-The reported automated validation completed successfully across the targeted backend suite, full backend verification, Docker Gateway tests and Angular production build.
+- API response boundaries and sensitive data exposure.
+- Inventory completeness and destructive reconciliation.
+- Scheduled and manual collection overlap.
+- Docker daemon API-version negotiation.
+- Lifecycle event confidentiality and normalization.
+- Docker image metadata collection.
+- Dashboard aggregation of active inventory.
+- Lifecycle event persistence and database column limits.
 
-## Repository baseline
+A separate investigation on 29 December identified a persistence failure in Docker inventory collection. The failure originated from lifecycle event data exceeding the original database column limits. The correction introduces the V20 migration, a widened lifecycle action column, and bounded SHA-256 event fingerprints.
 
-The repository was inspected on `feature/milestone-three-implementation`.
+The reported automated validation completed successfully across the targeted backend suite, full backend verification, Docker Gateway tests, and Angular production build. The persistence correction was additionally tested against the original failure condition and the corrected schema.
 
-**HEAD:** `96c550323fccbfd1431adb3492b38757cac113c5`
+Live environment verification established Docker Engine connectivity through the Windows gateway, successful Engine registration, healthy connection status, and read-only inventory collection. The local OCI registry was also registered and inspected, with repository, tag, and manifest discovery demonstrated.
+
+This report records the implementation findings and validation evidence associated with the stated repository inspection baseline.
+
+---
+
+## 2. Repository Baseline
+
+The repository was inspected on:
+
+`feature/milestone-three-implementation`
+
+**HEAD:**
+
+`96c550323fccbfd1431adb3492b38757cac113c5`
 
 The working tree contained the implementation changes under review. The previous repository inspection recorded a synchronized upstream and no staged changes.
 
 Generated .NET build output was excluded from source control through scoped `.gitignore` rules.
 
-This report records the implementation and validation findings associated with the stated inspection baseline.
+This report describes the implementation and validation findings associated with the stated inspection baseline. The HEAD identifies the repository revision used for the inspection; it should not be interpreted as proof that every working-tree change described here was already committed.
 
-## Implementation review
+---
 
-### 1. Credential and secret exposure
+## 3. Implementation Review
+
+### 3.1 Credential and Secret Exposure
 
 `DockerInfrastructureController` previously returned collection runs and inventory entities directly.
 
-The implementation now maps collection runs, containers, local images, Engine metrics, container metrics and lifecycle events to explicit response DTOs.
+The response path now maps the following data to explicit response DTOs:
 
-Nested Engine and credential-bearing fields are excluded from these response contracts.
+- Collection runs.
+- Containers.
+- Local images.
+- Engine metrics.
+- Container metrics.
+- Lifecycle events.
 
-The registration DTOs already redacted certificates from `toString()` and remain unchanged.
+The response contracts exclude nested Engine and credential-bearing fields that should not be exposed through the infrastructure API.
 
-### 2. Inventory completeness
+The registration DTOs already redact certificate material from their `toString()` representations and were left unchanged.
 
-Container collection is capped at 2,000.
+**Outcome:** Docker infrastructure responses use explicit API contracts rather than exposing persistence entities directly. Sensitive nested fields are excluded from these response contracts.
 
-The implementation treats reaching this limit as an incomplete container inventory and skips destructive removal reconciliation. Complete scans can still mark genuinely absent containers as removed.
+### 3.2 Inventory Completeness and Reconciliation
+
+Container collection is capped at 2,000 records.
+
+Reaching this limit is treated as an incomplete container inventory. Destructive removal reconciliation is skipped because the collected result cannot establish that unobserved containers are genuinely absent.
+
+Collection behavior now distinguishes complete and partial observations.
 
 Partial collections:
 
 - Record a partial collection status.
 - Retain the previous inventory.
 - Avoid advancing the last complete inventory timestamp.
-- Mark collection metrics incomplete when statistics or events are incomplete.
+- Mark collection metrics incomplete when statistics or lifecycle events are incomplete.
 
-This prevents incomplete observations from being interpreted as authoritative inventory state.
+Complete scans may still mark genuinely absent containers as removed.
 
-### 3. Scheduler and collection overlap
+**Outcome:** Incomplete observations are no longer treated as authoritative inventory state. Destructive reconciliation is restricted to collections that satisfy the completeness requirements.
+
+### 3.3 Scheduler and Collection Overlap
 
 `DockerInventoryService` enforces an in-memory in-flight guard shared by manual and scheduled collection.
 
-The scheduler also handles executor queue rejection by removing the corresponding scheduler state and logging an eligibility warning. This prevents a rejected task from permanently suppressing future collection.
+The scheduler also handles executor queue rejection. When submission is rejected, the corresponding scheduler state is removed and an eligibility warning is logged. This prevents a rejected task from permanently suppressing subsequent collection attempts.
 
-The database lease entity remains a persistence model rather than distributed collection coordination. The documented topology is single-instance or externally coordinated.
+The database lease entity remains a persistence model. It does not provide distributed collection coordination.
 
-### 4. Docker API negotiation
+The documented deployment topology is therefore single-instance or externally coordinated.
 
-The previous fixed compatibility guard requiring the daemon minimum API version to be below 1.44 was removed.
+**Outcome:** Manual and scheduled collection are protected against overlapping work within the application instance. Distributed scheduling coordination is not claimed.
 
-The client now validates the daemon's reported API range and calculates the negotiated intersection using its tested API set of 1.43 through 1.47.
+### 3.4 Docker API-Version Negotiation
 
-A daemon supporting API versions 1.44 through 1.57 can therefore negotiate version 1.47.
+The previous fixed compatibility guard requiring the daemon's minimum API version to be below `1.44` was removed.
 
-Unsupported ranges, including ranges whose minimum is above 1.47, are rejected.
+The client now:
 
-### 5. Lifecycle event confidentiality
+1. Reads the daemon's reported API-version range.
+2. Validates the supported range.
+3. Calculates the intersection with the client's tested API set, `1.43` through `1.47`.
+4. Uses the highest compatible version within that intersection.
+
+For example, a daemon supporting API versions `1.44` through `1.57` can negotiate API version `1.47`.
+
+Unsupported ranges, including ranges whose minimum version exceeds `1.47`, are rejected.
+
+**Outcome:** Negotiation is based on the compatible intersection between the daemon's supported range and the client's tested API versions rather than the previous fixed minimum-version restriction.
+
+### 3.5 Lifecycle Event Confidentiality
 
 Docker lifecycle actions are normalized into allowlisted operational categories before persistence.
 
@@ -86,102 +134,189 @@ Supported categories include:
 - `push`
 - `update`
 
-Unknown and command-bearing actions are normalized to `other`.
+Unknown actions and command-bearing actions are normalized to `other`.
 
-Raw command arguments are not persisted or returned through this path.
+Raw command arguments are not persisted or returned through this collection path.
 
-### 6. Image metadata
+**Outcome:** Lifecycle event persistence retains normalized operational categories without retaining raw command arguments.
 
-The collection path attempts bounded Docker image inspection and persists architecture, operating system, parent image and configuration identity where Docker supplies the information.
+### 3.6 Docker Image Metadata
+
+The collection path performs bounded Docker image inspection and persists metadata when the Docker daemon supplies it.
+
+Collected fields include:
+
+- Architecture.
+- Operating system.
+- Parent image.
+- Configuration identity.
 
 The Docker image ID remains the configuration identity used by the existing implementation.
 
 Manifest document size is not substituted for Docker image content size in the corrected image-observation path.
 
-### 7. Dashboard counts
+**Outcome:** Image observations retain additional Docker-supplied metadata while preserving the existing image identity semantics and distinguishing image content size from manifest document size.
 
-The Docker overview now counts active containers and images instead of all historical observation rows.
+### 3.7 Dashboard Aggregation
+
+The Docker overview now counts active containers and images rather than all historical observation rows.
 
 Removed observations are excluded from active totals.
 
-### 8. Docker collection persistence correction
+**Outcome:** Dashboard totals represent active inventory rather than cumulative historical observations.
 
-The Docker collection failure was investigated on 29 December.
+---
 
-Selecting **Collect now** returned a successful API envelope, but the nested INVENTORY run failed. The Engine remained HEALTHY, while the run recorded no incarnation ID, zero requested, observed and failed counts, and no updated last successful inventory timestamp.
+## 4. Docker Collection Persistence Investigation and Correction
 
-The backend reported SQLState `22001`, with the error:
+**Investigation date:** 29 December 2026  
+**Affected area:** Docker lifecycle event persistence  
+**Database correction:** V20
+
+### 4.1 Observed Failure
+
+Selecting **Collect now** returned a successful API envelope, but the nested `INVENTORY` collection run failed.
+
+The Engine remained `HEALTHY`, while the collection run recorded:
+
+- No incarnation ID.
+- Zero requested records.
+- Zero observed records.
+- Zero failed records.
+- No updated last successful inventory timestamp.
+
+The backend reported PostgreSQL SQLState `22001`:
 
 `value too long for type character varying(128)`
 
-The investigation traced the issue to lifecycle event persistence.
+The distinction between the API envelope and the nested collection-run result was important. A successful HTTP/API response did not establish that the inventory collection and persistence operation had succeeded.
 
-The V19 implementation constructed event fingerprints by concatenating epoch milliseconds, event type, Actor ID and action with colons. A bounded diagnostic sample of 256 events contained 170 reconstructed keys exceeding the 128-character database limit. The action field could also exceed its original 64-character limit.
+### 4.2 Root Cause
 
-The production exception did not identify the exact event that triggered the failure, but the schema and fingerprint construction reproduced the underlying length problem.
+The investigation traced the failure to lifecycle event persistence.
 
-**The correction includes:**
+The V19 implementation constructed event fingerprints by concatenating four fields with colons:
 
-- V20 migration widening the non-null lifecycle action column to PostgreSQL `TEXT`.
+1. Epoch milliseconds.
+2. Event type.
+3. Actor ID.
+4. Action.
+
+A bounded diagnostic sample of 256 events contained 170 reconstructed keys exceeding the existing 128-character fingerprint column limit.
+
+The action field could also exceed its original 64-character column limit.
+
+The production exception did not identify the exact event that triggered the failure. However, the schema constraints and fingerprint construction reproduced the underlying length problem.
+
+The investigation therefore established the schema and value-length incompatibility as the cause, without claiming that the exact production event had been identified.
+
+### 4.3 V20 Correction
+
+The correction includes:
+
+- A V20 migration widening the non-null lifecycle action column to PostgreSQL `TEXT`.
 - Matching persistence entity changes.
-- New 64-character lowercase SHA-256 fingerprints generated from a UTF-8 JSON array containing the four event identity fields.
-- Legacy fingerprint replay checks for events whose previous fingerprint fits within the existing column.
-- Preservation of the existing event time precision and incarnation/fingerprint uniqueness constraint.
-- Failure logging containing Engine, run and correlation IDs, exception class and validated SQLState, without exposing SQL, parameters, event payloads or exception text.
+- New 64-character lowercase SHA-256 fingerprints.
+- Fingerprint input represented as a UTF-8 JSON array containing the four event identity fields.
+- Legacy fingerprint replay checks for existing events whose previous fingerprint fits within the existing column.
+- Preservation of the existing event-time precision.
+- Preservation of the incarnation/fingerprint uniqueness constraint.
+- Failure logging containing Engine, run, and correlation IDs, exception class, and validated SQLState.
+
+Failure logging does not expose SQL statements, parameters, event payloads, or raw exception text.
 
 No historical fingerprint backfill is required. Existing event records remain intact.
 
-The application also retains the distinction between the collection API envelope and the nested collection-run result. A successful API response does not by itself indicate that inventory persistence succeeded.
+### 4.4 Persistence and Error-Handling Implications
 
-The detailed investigation, collection/write sequence, root cause, migration changes and test evidence are documented in `DOCKER_COLLECTION_FAILURE.md`.
+The application retains the distinction between:
 
-### 9. Documentation placement
+- The collection API envelope.
+- The nested collection-run result.
+- The persisted inventory state.
 
-The Docker and OCI documents were moved from `docs/milestones/milestone-four/` into `docs/milestones/milestone-three/`.
+A successful API response is not sufficient evidence of successful collection persistence.
 
-The documents are:
+The corrected implementation allows lifecycle actions longer than the previous column limit and replaces unbounded concatenated fingerprints with fixed-length SHA-256 values.
 
-- `DOCKER_COLLECTION_FAILURE.md`
-- `DOCKER_ENGINE_VERIFICATION.md`
-- `DOCKER_OBSERVABILITY_ARCHITECTURE.md`
-- `OCI_REGISTRY.md`
+The separate investigation, including the collection/write sequence, root cause, migration changes, and test evidence, is documented in [Docker collection failure](docker/observability/DOCKER_COLLECTION_FAILURE.md).
 
-The observability architecture title and availability/readiness terminology were also corrected to reflect M3 ownership.
+**Outcome:** The V19 lifecycle event length limitation was corrected through V20 without rewriting historical migration records or requiring a fingerprint backfill.
 
-## Environment verification
+---
 
-### Docker Engine and Windows Gateway
+## 5. Documentation Placement
+
+The Docker and OCI documents were moved from:
+
+`docs/milestones/milestone-four/`
+
+to the M3 documentation structure:
+
+`docs/milestones/milestone-three/`
+
+The documents are now located at:
+
+| Document | Location |
+|---|---|
+| Docker collection failure | [docker/observability/DOCKER_COLLECTION_FAILURE.md](docker/observability/DOCKER_COLLECTION_FAILURE.md) |
+| Docker Engine verification | [docker/engine/DOCKER_ENGINE_VERIFICATION.md](docker/engine/DOCKER_ENGINE_VERIFICATION.md) |
+| Docker observability architecture | [docker/architecture/DOCKER_OBSERVABILITY_ARCHITECTURE.md](docker/architecture/DOCKER_OBSERVABILITY_ARCHITECTURE.md) |
+| Read-only OCI registry inventory | [docker/registry/OCI_REGISTRY.md](docker/registry/OCI_REGISTRY.md) |
+
+The observability architecture title and availability/readiness terminology were also corrected to reflect M3 ownership and the implemented operational model.
+
+**Outcome:** Docker Engine, observability, and OCI registry documentation now reside under the milestone that owns their implementation.
+
+---
+
+## 6. Environment Verification
+
+### 6.1 Docker Engine and Windows Docker Gateway
 
 The local Windows Docker Desktop environment was used to verify Engine connectivity and inventory access.
 
 The environment included:
 
-- Docker Desktop Engine 29.10.1.
-- Local gateway endpoint `https://127.0.0.1:23760`.
-- Gateway forwarding through the Docker Desktop named pipe.
-- HTTPS with mutual TLS.
-- Server certificate validation and client certificate authentication.
-- Docker daemon API 1.57.
-- NeuroForge API negotiation at version 1.47.
+| Component | Verified configuration |
+|---|---|
+| Docker Desktop Engine | `29.10.1` |
+| Local gateway endpoint | `https://127.0.0.1:23760` |
+| Gateway forwarding | Docker Desktop named pipe |
+| Transport security | HTTPS with mutual TLS |
+| Server authentication | Server certificate validation |
+| Client authentication | Client certificate authentication |
+| Docker daemon API | `1.57` |
+| NeuroForge negotiated API | `1.47` |
 
-The versioned Docker events endpoint returned HTTP 200.
+The versioned Docker events endpoint returned HTTP `200`.
 
-The gateway's initial allowed-client thumbprint was incorrect. The configured thumbprint was corrected and the gateway was freshly restarted.
+#### Gateway allowlist correction
 
-After the correction, Engine registration through the NeuroForge UI succeeded. The connection reached ACTIVE and health reported HEALTHY.
+The gateway's initial allowed-client certificate thumbprint was incorrect.
 
-Read-only inventory inspection returned:
+The configured thumbprint was corrected, and the gateway was freshly restarted.
+
+After the correction:
+
+1. Engine registration through the NeuroForge UI succeeded.
+2. The connection reached `ACTIVE`.
+3. Health reported `HEALTHY`.
+4. Read-only inventory inspection succeeded.
+5. The local containers and images appeared in NeuroForge.
+
+The observed inventory contained:
 
 - 10 containers.
 - 14 images.
 
-Docker Engine health and inventory collection also succeeded after the gateway correction, and the local containers and images appeared in NeuroForge.
+Docker Engine health and inventory collection succeeded after the gateway correction.
 
-The separate lifecycle persistence investigation subsequently identified the V19 schema issue described earlier. Connectivity and collection success are distinct from the database persistence correction.
+The subsequent lifecycle persistence investigation identified the separate V19 schema limitation described in Section 4. Connectivity and successful collection initiation must therefore remain distinct from successful persistence.
 
-The gateway configuration, certificate setup, registration and connectivity investigation are documented in `DOCKER_ENGINE_VERIFICATION.md`.
+The gateway configuration, certificate setup, registration, and connectivity investigation are documented in [Docker Engine verification](docker/engine/DOCKER_ENGINE_VERIFICATION.md).
 
-### OCI registry integration
+### 6.2 OCI Registry Integration
 
 The local Docker Distribution registry was registered and inspected through NeuroForge.
 
@@ -191,25 +326,27 @@ The local Docker Distribution registry was registered and inspected through Neur
 | Container | `nexus-local-registry` |
 | Volume | `nexus-registry-data` |
 | Registry type | `OCI_GENERIC` |
-| Connection status | ACTIVE |
-| Health | HEALTHY |
+| Connection status | `ACTIVE` |
+| Health | `HEALTHY` |
 | Repository discovery | 1 repository |
 | Tag discovery | 1 tag |
 | Manifest discovery | 3 manifests |
 
-The `/v2/` endpoint returned HTTP 200.
+The registry `/v2/` endpoint returned HTTP `200`.
 
 Anonymous loopback access was explicitly approved for this local registry configuration.
 
 Tag discovery completed successfully with four observations.
 
-The repository `neuroforge-jenkins-agent` was associated with its source repository through the application UI. The resulting association was verified as ACTIVE.
+The repository `neuroforge-jenkins-agent` was associated with its source repository through the application UI. The resulting association was verified as `ACTIVE`.
 
-### Jenkins agent image provenance
+**Outcome:** The local OCI registry connection, health check, repository discovery, tag discovery, manifest discovery, and repository association were demonstrated.
+
+### 6.3 Jenkins Agent Image Provenance
 
 The Jenkins agent image was manually built and pushed to the local registry.
 
-The recorded image evidence includes:
+The recorded artifact evidence includes:
 
 | Artifact | Digest |
 |---|---|
@@ -219,100 +356,204 @@ The recorded image evidence includes:
 | Attestation manifest | `sha256:cda05a724ddabc033edff66779e85c89e7c36dcc99190298cc61059d07ed8e92` |
 | Provenance document | `sha256:cb562951adb35af4a59b58c4c0172d92d37206fa750efed1ffdf0a64b415c353` |
 
-BuildKit SLSA provenance v1 records:
+BuildKit SLSA provenance v1 records the following build information:
 
-- Source repository: `https://github.com/lingarobotics/neuroforge-nexus.git`
-- Revision: `96c550323fccbfd1431adb3492b38757cac113c5`
-- Context: `.`
-- Dockerfile: `jenkins-agent`
-- Platform: `linux/amd64`
-- Base image: `jenkins/inbound-agent:jdk25`
+| Field | Recorded value |
+|---|---|
+| Source repository | `https://github.com/lingarobotics/neuroforge-nexus.git` |
+| Revision | `96c550323fccbfd1431adb3492b38757cac113c5` |
+| Context | `.` |
+| Dockerfile | `jenkins-agent` |
+| Platform | `linux/amd64` |
+| Base image | `jenkins/inbound-agent:jdk25` |
 
-Five digest checks passed and provenance digest integrity was verified. This records digest integrity, not cryptographic signature verification.
+Five digest checks passed, and provenance digest integrity was verified.
 
-The image was manually published. It is Jenkins infrastructure and must not be confused with an automated NeuroForge application CI publication.
+This establishes digest integrity for the recorded artifacts. It does not establish cryptographic signature verification.
 
-## Automated validation
+**Provenance boundary:** The image was manually built and published. It is Jenkins infrastructure and must not be represented as an automated NeuroForge application CI publication or as proof of an application BuildAttempt-to-image publication workflow.
 
-### Backend targeted suite
+---
 
-Command:
+## 7. Automated Validation
 
-`mvn -f backend/pom.xml test "-Dtest=DockerEngineApprovalTest,DockerEngineMtlsTest,DockerEngineReaderFactoryTest,DockerInventoryServiceTest,DockerObservabilityTest,RegistryInventoryTest,RegistryTransportTest,ExecutionEvidenceTest" "-Dm3.postgres=false"`
+### 7.1 Backend Targeted Test Suite
 
-Results:
+**Command:**
 
-- 42 tests run.
-- 42 passed.
-- 0 failures.
-- 0 errors.
-- 0 skipped.
+```powershell
+mvn -f backend/pom.xml test "-Dtest=DockerEngineApprovalTest,DockerEngineMtlsTest,DockerEngineReaderFactoryTest,DockerInventoryServiceTest,DockerObservabilityTest,RegistryInventoryTest,RegistryTransportTest,ExecutionEvidenceTest" "-Dm3.postgres=false"
+```
 
-### Full backend verification
+**Results:**
 
-Command:
+| Metric | Result |
+|---|---:|
+| Tests run | 42 |
+| Passed | 42 |
+| Failures | 0 |
+| Errors | 0 |
+| Skipped | 0 |
 
-`mvn -f backend/pom.xml verify "-Dm3.postgres=false"`
+**Outcome:** All 42 tests in the targeted suite passed.
 
-Results:
+### 7.2 Full Backend Verification
 
-- 196 tests run.
-- 193 passed.
-- 0 failures.
-- 0 errors.
-- 3 PostgreSQL-related tests skipped because `-Dm3.postgres=false`.
-- Maven verification succeeded.
+**Command:**
 
-### Docker Gateway
+```powershell
+mvn -f backend/pom.xml verify "-Dm3.postgres=false"
+```
 
-Command:
+**Results:**
 
-`dotnet test gateway/NeuroForge.DockerGateway.Tests/NeuroForge.DockerGateway.Tests.csproj`
+| Metric | Result |
+|---|---:|
+| Tests run | 196 |
+| Passed | 193 |
+| Failures | 0 |
+| Errors | 0 |
+| Skipped | 3 |
+| Maven verification | Succeeded |
 
-Results:
+Three PostgreSQL-related tests were skipped because `-Dm3.postgres=false` was supplied.
 
-- 19 passed.
-- 0 failed.
-- 0 skipped.
+**Outcome:** Maven verification succeeded with no test failures or errors. The three skipped PostgreSQL tests were not validated by this run.
 
-### Angular frontend
+### 7.3 Docker Gateway Tests
 
-Command:
+**Command:**
 
-`Set-Location frontend; npm.cmd run build`
+```powershell
+dotnet test gateway/NeuroForge.DockerGateway.Tests/NeuroForge.DockerGateway.Tests.csproj
+```
 
-Result:
+**Results:**
+
+| Metric | Result |
+|---|---:|
+| Passed | 19 |
+| Failed | 0 |
+| Skipped | 0 |
+
+**Outcome:** All 19 Docker Gateway tests passed.
+
+### 7.4 Angular Production Build
+
+**Command:**
+
+```powershell
+Set-Location frontend; npm.cmd run build
+```
+
+**Result:**
 
 - Angular production build succeeded.
 - Application bundles were generated successfully.
 
-### Persistence correction tests
+**Outcome:** The frontend compiled successfully in production build mode.
+
+### 7.5 Docker Persistence Correction Tests
 
 The lifecycle event persistence correction was tested separately.
 
-- The initial Docker API mock fixture was corrected to advertise a compatible minimum API version.
-- Both tests in `DockerInventoryServiceTest` passed after the fixture correction.
-- H2 in PostgreSQL compatibility mode reproduced the failed write and rollback at the original V19 action width.
-- The V20 SQL was applied in the test.
-- Collection then succeeded with a 147-character action.
-- A separate write using the 236-character legacy fingerprint reproduced SQLState `22001`.
-- Tests covered mixed-format replay, deterministic and distinct fingerprints, allowlisted attributes, persisted run status and Engine samples.
-- The Docker client was mocked.
+The test investigation included:
 
-The separate persistence investigation reported 179 tests, with 176 passed, 0 failures, 0 errors and 3 skipped. PostgreSQL Testcontainers tests were disabled for that run.
+1. Correcting the initial Docker API mock fixture to advertise a compatible minimum API version.
+2. Re-running both tests in `DockerInventoryServiceTest`, which passed after the fixture correction.
+3. Reproducing the failed write and transaction rollback using H2 in PostgreSQL compatibility mode with the original V19 action-column width.
+4. Applying the V20 SQL in the test.
+5. Confirming collection success with a 147-character action.
+6. Reproducing SQLState `22001` through a separate write using the 236-character legacy fingerprint.
+7. Testing mixed-format replay behavior.
+8. Testing deterministic and distinct fingerprints.
+9. Testing allowlisted event attributes.
+10. Verifying persisted collection-run status and Engine samples.
 
-These results document the application-side correction and its local test coverage.
+The Docker client was mocked during this persistence investigation.
 
-## Conclusion
+The separate persistence investigation reported:
 
-The M3 implementation covers Docker Engine connectivity, the Windows Docker Gateway, infrastructure inventory, observability, lifecycle event handling and OCI registry integration.
+| Metric | Result |
+|---|---:|
+| Tests run | 179 |
+| Passed | 176 |
+| Failures | 0 |
+| Errors | 0 |
+| Skipped | 3 |
 
-The audit identified and corrected issues across API response boundaries, inventory reconciliation, scheduler behavior, API negotiation, event confidentiality, image metadata and dashboard aggregation.
+PostgreSQL Testcontainers tests were disabled for that run.
 
-The Docker collection persistence investigation also identified the lifecycle event schema limitation and introduced the V20 migration and bounded fingerprint implementation.
+**Outcome:** The application-side correction and its local test coverage demonstrate the original length failure and the corrected write behavior. They do not replace a live PostgreSQL integration run with Testcontainers enabled.
 
-The reported validation results demonstrate successful targeted backend testing, full backend verification, gateway testing and Angular production compilation.
+---
 
-Docker Engine connectivity, registration and local inventory collection were demonstrated in the Windows environment. OCI registry discovery and repository association were also demonstrated against the local registry.
+## 8. Audit Findings and Evidence Summary
 
-The implementation, supporting documentation and recorded test evidence establish the M3 engineering work completed in this audit.
+The audit produced the following implementation and verification outcomes.
+
+| Area | Finding | Evidence status |
+|---|---|---|
+| API response security | Explicit DTO mapping excludes sensitive nested fields | Implemented and reviewed |
+| Container inventory | Completeness-aware collection and removal reconciliation | Implemented and tested |
+| Collection scheduling | In-flight guard and queue-rejection recovery | Implemented and tested |
+| Docker API negotiation | Compatible API intersection from tested client range | Implemented and tested |
+| Lifecycle events | Allowlisted action normalization | Implemented and tested |
+| Image metadata | Bounded inspection and Docker-supplied metadata | Implemented and tested |
+| Dashboard counts | Active inventory excludes removed observations | Implemented |
+| Lifecycle persistence | V20 action-column and fingerprint correction | Implemented and separately tested |
+| Windows gateway | mTLS connectivity and Docker named-pipe forwarding | Live environment verified |
+| Docker Engine | Registration, health, and read-only inventory | Live environment verified |
+| OCI registry | Connection, health, repository, tag, and manifest discovery | Live environment verified |
+| Repository association | Jenkins agent image repository association | UI operation verified |
+| Jenkins agent provenance | BuildKit provenance and digest integrity | Manually published artifact verified |
+| Backend targeted suite | 42 passed | Automated validation |
+| Full backend verification | 193 passed, 3 skipped | Automated validation |
+| Docker Gateway | 19 passed | Automated validation |
+| Angular production build | Succeeded | Automated validation |
+| Persistence correction suite | 176 passed, 3 skipped | Separate automated validation |
+
+### 8.1 Verification Boundaries
+
+The following distinctions are important when interpreting the audit:
+
+- A successful API envelope does not prove that the nested inventory run succeeded.
+- A healthy Engine connection does not prove that every inventory persistence operation succeeded.
+- A complete inventory scan and a partial scan have different reconciliation authority.
+- A registry manifest observation does not establish which CI execution produced the image.
+- Digest integrity checks do not establish cryptographic signature verification.
+- A manually published Jenkins infrastructure image does not establish automated application image publication.
+- H2 compatibility-mode persistence tests do not replace PostgreSQL Testcontainers verification.
+- A successful Maven verification with PostgreSQL tests disabled does not establish that those skipped tests passed.
+
+These boundaries are retained so that implementation status is not overstated.
+
+---
+
+## 9. Conclusion
+
+The M3 audit confirms implementation and verification work across Docker Engine connectivity, the Windows Docker Gateway, Docker observability, lifecycle event handling, and OCI registry integration.
+
+The review corrected issues involving API response boundaries, inventory completeness, scheduler behavior, Docker API negotiation, lifecycle event confidentiality, image metadata collection, and dashboard aggregation.
+
+The separate Docker persistence investigation identified the lifecycle event length limitation in the V19 schema and introduced the V20 migration and bounded fingerprint implementation. The correction was exercised against the original failure condition and verified through application-side tests.
+
+The Windows environment demonstrated successful Docker Engine connectivity through the mTLS gateway, Engine registration, healthy connection status, and read-only inventory collection. The local OCI registry demonstrated successful connection, health checks, repository and tag discovery, manifest discovery, and repository association.
+
+The Jenkins agent image was manually published and its recorded artifact digests and BuildKit provenance integrity were checked. This remains separate from automated NeuroForge application CI publication.
+
+Automated validation reported:
+
+- 42 of 42 targeted backend tests passed.
+- Full backend verification succeeded with 193 passed and 3 PostgreSQL-related tests skipped.
+- 19 of 19 Docker Gateway tests passed.
+- Angular production build succeeded.
+- The separate persistence investigation reported 176 passed and 3 skipped.
+
+The audit therefore establishes the completed engineering work and the specific verification evidence available at the stated inspection baseline. It also preserves the limitations of the test environment and the distinction between live integration evidence, automated tests, and manually produced artifacts.
+
+**Final assessment:** Docker Engine integration, gateway connectivity, Docker observability, and read-only OCI registry inventory are implemented and supported by recorded verification evidence. The lifecycle persistence correction is implemented and separately tested. The evidence in this report should not be extended to imply automated application image publication, cryptographic signature verification, or deployment execution that was not demonstrated by this audit.
+
+---
+
+**End of M3 Audit and Finalization Report.**
