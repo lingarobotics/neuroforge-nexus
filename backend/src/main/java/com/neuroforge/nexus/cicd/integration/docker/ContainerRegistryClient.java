@@ -22,7 +22,7 @@ import org.springframework.web.client.RestClient;
  */
 @Component
 public class ContainerRegistryClient {
-    private static final String OCI_ACCEPT =
+    static final String OCI_ACCEPT =
             "application/vnd.oci.image.manifest.v1+json, "
                     + "application/vnd.docker.distribution.manifest.v2+json, "
                     + "application/vnd.oci.image.index.v1+json, "
@@ -40,6 +40,11 @@ public class ContainerRegistryClient {
 
     @SuppressWarnings("unchecked")
     public List<String> listCatalogRepositories(ProviderConnection conn) {
+        if (conn.registryKind != null) {
+            var inventory = inventory(conn);
+            inventory.collect(null);
+            return List.copyOf(inventory.repositories);
+        }
         Map<String, Object> body = client(conn).get()
                 .uri("/v2/_catalog?n=100")
                 .headers(h -> applyAuth(h, conn))
@@ -53,6 +58,11 @@ public class ContainerRegistryClient {
 
     @SuppressWarnings("unchecked")
     public List<String> listTags(ProviderConnection conn, String repository) {
+        if (conn.registryKind != null) {
+            var inventory = inventory(conn);
+            inventory.collect(repositoryPath(repository));
+            return List.copyOf(inventory.tags.keySet());
+        }
         Map<String, Object> body = client(conn).get()
                 .uri("/v2/" + repositoryPath(repository) + "/tags/list")
                 .headers(h -> applyAuth(h, conn))
@@ -76,6 +86,10 @@ public class ContainerRegistryClient {
     public ManifestResult fetchManifest(ProviderConnection conn, String repository, String reference) {
         if (!reference.matches("[a-zA-Z0-9_][a-zA-Z0-9_.-]{0,127}")) {
             ContainerArtifactService.validateImmutableDigest(reference);
+        }
+        if (conn.registryKind != null) {
+            var verified = inventory(conn).fetch(repositoryPath(repository), reference);
+            return new ManifestResult(verified.digest(), verified.mediaType(), verified.manifestBytes(), Map.of());
         }
         return client(conn).get()
                 .uri("/v2/" + repositoryPath(repository) + "/manifests/" + reference)
@@ -103,12 +117,7 @@ public class ContainerRegistryClient {
         if (bytes.length > 4194304 || !Set.of(OCI_ACCEPT.split(", ")).contains(media)) {
             throw new IllegalArgumentException("Unsupported manifest response");
         }
-        String digest;
-        try {
-            digest = "sha256:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
-        } catch (java.security.NoSuchAlgorithmException e) {
-            throw new IllegalStateException(e);
-        }
+        String digest = manifestDigest(bytes);
         if ((reference.startsWith("sha256:") && !digest.equals(reference))
                 || (header != null && !digest.equals(header))) {
             throw new IllegalArgumentException("Registry manifest digest mismatch");
@@ -127,6 +136,24 @@ public class ContainerRegistryClient {
             throw new IllegalArgumentException("Invalid manifest representation");
         }
         return new ManifestResult(digest, media, (long) bytes.length, Map.of());
+    }
+
+    static String manifestDigest(byte[] bytes) {
+        try {
+            return "sha256:" + HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(bytes));
+        } catch (java.security.NoSuchAlgorithmException e) {
+            throw new IllegalStateException(e);
+        }
+    }
+
+    OciInventory inventory(ProviderConnection conn) {
+        var provider = conn.registryKind == null ? RegistryProvider.OCI_GENERIC : RegistryProvider.valueOf(conn.registryKind);
+        String origin = conn.baseUrl.replaceFirst("/$", "");
+        String method = conn.registryKind != null ? conn.authType : conn.encryptedCredentials == null
+                ? "ANONYMOUS" : conn.usernameOrAppId == null || conn.usernameOrAppId.isBlank() ? "BEARER" : "BASIC";
+        var session = new RegistrySession(outboundGuard, provider, origin, conn.privateHost && conn.hostApproved,
+                method, conn.usernameOrAppId, connectionService.decryptCredential(conn));
+        return new OciInventory(provider, session, origin, conn.registryNamespace);
     }
 
     private RestClient client(ProviderConnection conn) {
